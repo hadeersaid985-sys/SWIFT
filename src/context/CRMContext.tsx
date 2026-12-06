@@ -2672,53 +2672,6 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return diff <= 4 && diff >= 0;
   }).length;
 
-  // Automated Follow-up Reminder & Notification generator for Leads
-  useEffect(() => {
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-
-    leads.forEach(lead => {
-      if (!lead.followUpDate || lead.status === 'صفقة ناجحة (Won)' || lead.status === 'غير مؤهل') return;
-      const parts = lead.followUpDate.split('-');
-      if (parts.length < 3) return;
-      const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
-      const diffDays = Math.round((target - today) / (1000 * 60 * 60 * 24));
-
-      // If follow-up date is today or overdue
-      if (diffDays <= 0) {
-        const notifId = `notif-lead-followup-${lead.id}-${lead.followUpDate}`;
-        setNotifications(prev => {
-          if (prev.some(n => n.id === notifId)) return prev;
-          const statusText = diffDays === 0 ? 'اليوم!' : `متأخر بـ ${Math.abs(diffDays)} يوم!`;
-          return [
-            {
-              id: notifId,
-              title: `🔔 موعد متابعة العميل: ${lead.name} (${lead.company})`,
-              message: `حان موعد متابعة العميل المحتمل ${statusText} (تاريخ المتابعة: ${lead.followUpDate}${lead.followUpTime ? ` الساعة ${lead.followUpTime}` : ''}). رقم الهاتف: ${lead.phone}. تواصل معه الآن لمتابعة قراره بخصوص التعاقد.`,
-              timestamp: 'الآن',
-              type: 'lead',
-              isRead: false,
-              linkTab: 'leads'
-            },
-            ...prev
-          ];
-        });
-      }
-    });
-  }, [leads]);
-
-  // Count leads due for follow-up today or overdue
-  const leadsDueFollowUpTodayCount = leads.filter(l => {
-    if (!l.followUpDate || l.status === 'صفقة ناجحة (Won)' || l.status === 'غير مؤهل') return false;
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const parts = l.followUpDate.split('-');
-    if (parts.length < 3) return false;
-    const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
-    const diff = Math.round((target - today) / (1000 * 60 * 60 * 24));
-    return diff <= 0;
-  }).length;
-
   // Marketing Board Methods
   const addMarketingCard = (listId: string, cardData: Omit<MarketingCard, 'id' | 'createdAt'>) => {
     const newCard: MarketingCard = {
@@ -3868,6 +3821,55 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const visibleLeads = useMemo(() => {
     return filterVisibleLeadsForUser(leads, currentUser, isUserAdminOrRoot);
   }, [leads, isUserAdminOrRoot, currentUser]);
+
+  // Automated Follow-up Reminder & Notification generator for Leads (scoped to visible leads & recipientUserId)
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser?.id || (!isUserAdminOrRoot && !isSalesUser)) return;
+
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+    visibleLeads.forEach(lead => {
+      if (!lead.followUpDate || lead.status === 'صفقة ناجحة (Won)' || lead.status === 'غير مؤهل' || lead.isConvertedToClient) return;
+      const parts = lead.followUpDate.split('-');
+      if (parts.length < 3) return;
+      const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
+      const diffDays = Math.round((target - today) / (1000 * 60 * 60 * 24));
+
+      if (diffDays <= 0) {
+        const notifId = `notif-lead-followup-${lead.id}-${lead.followUpDate}-${currentUser.id}`;
+        setNotifications(prev => {
+          if (prev.some(n => n.id === notifId)) return prev;
+          const statusText = diffDays === 0 ? 'اليوم!' : `متأخر بـ ${Math.abs(diffDays)} يوم!`;
+          return [
+            {
+              id: notifId,
+              title: `📞 موعد متابعة العميل: ${lead.name} (${lead.company})`,
+              message: `حان موعد متابعة العميل المحتمل ${statusText} (تاريخ المتابعة: ${lead.followUpDate}${lead.followUpTime ? ` الساعة ${lead.followUpTime}` : ''}). رقم الهاتف: ${lead.phone}. تواصل معه الآن لمتابعة قراره بخصوص التعاقد.`,
+              timestamp: 'الآن',
+              type: 'lead',
+              isRead: false,
+              linkTab: 'leads',
+              recipientUserId: currentUser.id
+            },
+            ...prev
+          ];
+        });
+      }
+    });
+  }, [visibleLeads, isAuthenticated, currentUser?.id, isUserAdminOrRoot, isSalesUser]);
+
+  // Count visible leads due for follow-up today or overdue
+  const leadsDueFollowUpTodayCount = visibleLeads.filter(l => {
+    if (!l.followUpDate || l.status === 'صفقة ناجحة (Won)' || l.status === 'غير مؤهل' || l.isConvertedToClient) return false;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const parts = l.followUpDate.split('-');
+    if (parts.length < 3) return false;
+    const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
+    const diff = Math.round((target - today) / (1000 * 60 * 60 * 24));
+    return diff <= 0;
+  }).length;
 
   // Sync to safeStorage
   useEffect(() => {
@@ -5770,23 +5772,58 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isSyncingFromServerRef = React.useRef(false);
   const lastLocalMutationTimeRef = React.useRef(0);
 
-  // Real-time bidirectional synchronization via Firebase Firestore (Across all accounts & devices)
+  // Lightweight team-credentials sync via Firestore (needed even before login for password sync)
   useEffect(() => {
+    let unsubscribeTeam: (() => void) | null = null;
+    try {
+      unsubscribeTeam = onTeamMembersSnapshot(remoteTeam => {
+        if (Array.isArray(remoteTeam) && remoteTeam.length > 0) {
+          const savedDeleted = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}deleted_team_ids`);
+          const delSet = new Set<string>(savedDeleted ? JSON.parse(savedDeleted) : []);
+          delSet.add('user-1793097751331');
+
+          setTeam(prev => {
+            const memberMap = new Map(prev.filter(m => !delSet.has(m.id)).map(m => [m.id, m]));
+            remoteTeam.forEach(m => {
+              if (m && m.id && !delSet.has(m.id) && m.id !== 'user-1793097751331') {
+                const existing = memberMap.get(m.id);
+                memberMap.set(m.id, { ...(existing || {}), ...m });
+              }
+            });
+            const merged = sanitizeTeamList(Array.from(memberMap.values()).filter(m => !delSet.has(m.id) && m.id !== 'user-1793097751331'));
+            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}team`, JSON.stringify(merged));
+            return merged;
+          });
+        }
+      });
+    } catch (err) {
+      console.warn('[Firebase] Team snapshot registration notice:', err);
+    }
+
+    return () => {
+      if (unsubscribeTeam) unsubscribeTeam();
+    };
+  }, []);
+
+  // Real-time bidirectional synchronization via Firebase Firestore (attached once authenticated to avoid saturating boot transport)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
     let unsubscribeTasks: (() => void) | null = null;
     let unsubscribeDeleted: (() => void) | null = null;
     let unsubscribeNotifications: (() => void) | null = null;
     let unsubscribeRenewals: (() => void) | null = null;
-    let unsubscribeTeam: (() => void) | null = null;
     let unsubscribeAttendance: (() => void) | null = null;
     let unsubscribeMeetings: (() => void) | null = null;
     let unsubscribeLeads: (() => void) | null = null;
     let unsubscribeDeletedLeads: (() => void) | null = null;
 
     try {
-      // Seed initial team if Firestore collection is empty
+      // One-time sentinel-guarded empty-collection seeding checks (uses limit(1) reads)
       seedInitialTeamIfEmpty(team);
       seedInitialMeetingsIfEmpty(meetings);
       seedInitialLeadsIfEmpty(leads);
+      seedInitialTasksIfEmpty(tasks);
 
       unsubscribeDeletedLeads = onDeletedLeadsSnapshot(remoteDelIds => {
         if (Array.isArray(remoteDelIds) && remoteDelIds.length > 0) {
@@ -5844,33 +5881,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
 
-      unsubscribeTeam = onTeamMembersSnapshot(remoteTeam => {
-        if (Array.isArray(remoteTeam) && remoteTeam.length > 0) {
-          const savedDeleted = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}deleted_team_ids`);
-          const delSet = new Set<string>(savedDeleted ? JSON.parse(savedDeleted) : []);
-          delSet.add('user-1793097751331');
-
-          setTeam(prev => {
-            const memberMap = new Map(prev.filter(m => !delSet.has(m.id)).map(m => [m.id, m]));
-            remoteTeam.forEach(m => {
-              if (m && m.id && !delSet.has(m.id) && m.id !== 'user-1793097751331') {
-                const existing = memberMap.get(m.id);
-                memberMap.set(m.id, { ...(existing || {}), ...m });
-              }
-            });
-            const merged = sanitizeTeamList(Array.from(memberMap.values()).filter(m => !delSet.has(m.id) && m.id !== 'user-1793097751331'));
-            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}team`, JSON.stringify(merged));
-            return merged;
-          });
-        }
-      });
-
       unsubscribeTasks = onTasksSnapshot(remoteTasks => {
         if (Array.isArray(remoteTasks)) {
-          if (remoteTasks.length === 0 && tasks.length > 0) {
-            seedInitialTasksIfEmpty(tasks);
-            return;
-          }
           if (Date.now() - lastLocalMutationTimeRef.current < 1500) {
             return;
           }
@@ -5924,13 +5936,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (unsubscribeDeleted) unsubscribeDeleted();
       if (unsubscribeNotifications) unsubscribeNotifications();
       if (unsubscribeRenewals) unsubscribeRenewals();
-      if (unsubscribeTeam) unsubscribeTeam();
       if (unsubscribeAttendance) unsubscribeAttendance();
       if (unsubscribeMeetings) unsubscribeMeetings();
       if (unsubscribeLeads) unsubscribeLeads();
       if (unsubscribeDeletedLeads) unsubscribeDeletedLeads();
     };
-  }, []);
+  }, [isAuthenticated]);
 
   // Real-time zero-latency sync via Server-Sent Events (SSE)
   useEffect(() => {
@@ -6540,7 +6551,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Run immediately on component mount
     fetchFreshTasks();
 
-    const interval = setInterval(fetchFreshTasks, 1000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchFreshTasks();
+    }, 5000);
     window.addEventListener('focus', fetchFreshTasks);
     document.addEventListener('visibilitychange', fetchFreshTasks);
 

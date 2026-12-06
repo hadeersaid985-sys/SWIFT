@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ChatMessage, ChatChannel, ChatAttachment, TeamMember } from '../types/crm';
 import { INITIAL_CHAT_CHANNELS, INITIAL_CHAT_MESSAGES } from '../data/chatData';
 import {
@@ -74,7 +74,9 @@ const playTone = () => {
 };
 
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentUser, team } = useCRM();
+  const { currentUser, isAuthenticated, team } = useCRM();
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
 
   // Channels state
   const [channels, setChannels] = useState<ChatChannel[]>(() => {
@@ -129,7 +131,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Real-time synchronization with Server SSE & Firestore (Dual-Engine Live Sync)
   useEffect(() => {
-    // 1. Purge legacy demo messages
+    if (!isAuthenticated || !currentUser?.id) return;
+
+    // 1. Purge legacy demo messages (sentinel-guarded one-time check)
     purgeDemoChatMessagesFromFirestore();
     try {
       localStorage.removeItem('swiftmynd_team_chat_messages_v1');
@@ -190,15 +194,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
 
             // If message was sent by someone else, trigger live toast, audio chime, and push notification
-            if (currentUser && !isSameUserId(incoming.senderId, currentUser.id)) {
-              const isDirectToMe = isSameUserId(incoming.recipientId, currentUser.id);
+            const activeUser = currentUserRef.current;
+            if (activeUser && !isSameUserId(incoming.senderId, activeUser.id)) {
+              const isDirectToMe = isSameUserId(incoming.recipientId, activeUser.id);
               const isChannel = Boolean(incoming.channelId);
 
               if (isDirectToMe || isChannel) {
                 // Check if currentUser was mentioned in this chat message
                 const isMentioned = Boolean(
-                  (incoming.text && currentUser.name && incoming.text.includes(currentUser.name)) ||
-                  (Array.isArray(incoming.mentionedUserIds) && incoming.mentionedUserIds.some(id => isSameUserId(id, currentUser.id)))
+                  (incoming.text && activeUser.name && incoming.text.includes(activeUser.name)) ||
+                  (Array.isArray(incoming.mentionedUserIds) && incoming.mentionedUserIds.some(id => isSameUserId(id, activeUser.id)))
                 );
 
                 if (isMentioned) {
@@ -274,10 +279,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('[Chat] EventSource SSE connection notice:', e);
     }
 
-    // 4. Polling fallback every 3 seconds to guarantee 100% sync
+    // 4. Polling fallback every 8 seconds (when tab is visible) as backup to SSE + Firestore
     const pollInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchServerChat();
-    }, 3000);
+    }, 8000);
 
     // 5. Firestore real-time listener as secondary redundancy
     const unsubscribeFirestore = onChatMessagesSnapshot(remoteMessages => {
@@ -302,7 +308,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearInterval(pollInterval);
       if (typeof unsubscribeFirestore === 'function') unsubscribeFirestore();
     };
-  }, [currentUser, soundEnabled]);
+  }, [isAuthenticated, currentUser?.id]);
 
   // Save messages to local storage whenever updated
   useEffect(() => {

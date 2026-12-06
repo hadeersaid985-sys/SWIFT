@@ -25,7 +25,7 @@ class MeetingAudioAlarm {
   /**
    * Play a bright, elegant, repetitive alarm bell (زي المنبه)
    */
-  public playAlarm(pattern: 'one_hour' | 'thirty_min' | 'starting' | 'test' | 'bell' | 'chime' = 'thirty_min') {
+  public playAlarm(pattern: 'one_hour' | 'thirty_min' | 'starting' | 'test' | 'bell' | 'chime' | 'lead' | 'lead_urgent' = 'thirty_min') {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
@@ -33,34 +33,48 @@ class MeetingAudioAlarm {
       const now = ctx.currentTime;
 
       // Repeat count based on urgency
-      const repeats = pattern === 'starting' ? 3 : pattern === 'thirty_min' ? 2 : 2;
+      const repeats =
+        pattern === 'starting' || pattern === 'lead_urgent'
+          ? 3
+          : pattern === 'thirty_min' || pattern === 'lead'
+          ? 2
+          : 2;
 
       for (let r = 0; r < repeats; r++) {
-        const offset = r * 0.75;
-        // Chime frequencies (C5, E5, G5, C6)
-        const notes = pattern === 'one_hour' 
-          ? [523.25, 659.25, 783.99] // C5, E5, G5
-          : [587.33, 739.99, 880.00, 1174.66]; // D5, F#5, A5, D6
+        const offset = r * 0.72;
+        // Chime frequencies: distinct bright sales call chime for leads vs meeting bell
+        const notes =
+          pattern === 'lead' || pattern === 'lead_urgent'
+            ? [659.25, 880.0, 1046.5, 1318.51] // E5, A5, C6, E6
+            : pattern === 'one_hour'
+            ? [523.25, 659.25, 783.99] // C5, E5, G5
+            : [587.33, 739.99, 880.0, 1174.66]; // D5, F#5, A5, D6
 
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
 
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(freq, now + offset + idx * 0.12);
+          osc.type = pattern === 'lead' || pattern === 'lead_urgent' ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(freq, now + offset + idx * 0.11);
 
           // Bell envelope
-          const startTime = now + offset + idx * 0.12;
+          const startTime = now + offset + idx * 0.11;
           gain.gain.setValueAtTime(0.001, startTime);
           gain.gain.exponentialRampToValueAtTime(0.35, startTime + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.55);
+          gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.52);
 
           osc.connect(gain);
           gain.connect(ctx.destination);
 
           osc.start(startTime);
-          osc.stop(startTime + 0.6);
+          osc.stop(startTime + 0.56);
         });
+      }
+
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(pattern === 'lead_urgent' || pattern === 'starting' ? [180, 70, 180, 70, 220] : [140, 60, 140]);
+        } catch {}
       }
     } catch (e) {
       console.warn('[MeetingAlarm] Audio synthesis notice:', e);

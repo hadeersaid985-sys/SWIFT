@@ -2,13 +2,15 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  Firestore,
   collection,
   doc,
   setDoc,
   deleteDoc,
   onSnapshot,
   query,
-  orderBy,
+  limit,
   getDocs,
   writeBatch,
   getDocFromServer,
@@ -16,21 +18,77 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { Task, AppNotification, ClientRenewal, ChatMessage, TeamMember, AttendanceRecord, Meeting, Lead } from './types/crm';
+import {
+  OperationType,
+  buildFirestoreErrorInfo,
+  getFirestoreInitSettings,
+  hasSeedSentinel,
+  isOfflineOrTransientFirestoreError,
+  isPermissionDeniedError,
+  markSeedSentinel
+} from './utils/firestoreResilience';
 
 // Initialize Firebase App
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with custom database ID
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Initialize Firestore with custom database ID and resilient long-polling transport in browsers
+// to prevent WebChannel streaming stalls behind proxies, VPNs, firewalls, or embedded iframes.
+function createResilientFirestore(): Firestore {
+  const isBrowser = typeof window !== 'undefined';
+  try {
+    return initializeFirestore(
+      app,
+      getFirestoreInitSettings(isBrowser),
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
+
+const safeLocalStorage = typeof window !== 'undefined' ? window.localStorage : null;
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  if (isOfflineOrTransientFirestoreError(error)) {
+    console.warn(`[Firebase] Transient/offline ${operationType} on ${path ?? 'root'}:`, error instanceof Error ? error.message : String(error));
+    return;
+  }
+
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path, {
+    userId: auth.currentUser?.uid,
+    email: auth.currentUser?.email,
+    emailVerified: auth.currentUser?.emailVerified,
+    isAnonymous: auth.currentUser?.isAnonymous,
+    tenantId: auth.currentUser?.tenantId,
+    providerInfo: auth.currentUser?.providerData?.map(provider => ({
+      providerId: provider.providerId,
+      email: provider.email,
+    })) || [],
+  });
+
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (isPermissionDeniedError(error)) {
+    throw new Error(JSON.stringify(errInfo));
+  }
+}
 
 // Validate Connection to Firestore on boot
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Please check your Firebase configuration or network status.');
+    if (isOfflineOrTransientFirestoreError(error)) {
+      console.warn('[Firebase] Firestore backend currently unreachable; operating with local & server sync fallback.');
     }
   }
 }
@@ -41,6 +99,8 @@ const TASKS_COLLECTION = 'tasks';
 const DELETED_TASKS_COLLECTION = 'deletedTasks';
 const NOTIFICATIONS_COLLECTION = 'notifications';
 const CLIENT_RENEWALS_COLLECTION = 'clientRenewals';
+const DEFAULT_COLLECTION_LIMIT = 500;
+const SMALL_COLLECTION_LIMIT = 150;
 
 /**
  * Save / Update a task in Firestore in real-time
@@ -73,7 +133,7 @@ export async function saveTaskToFirestore(task: Task): Promise<void> {
       await deleteDoc(delRef);
     } catch {}
   } catch (error) {
-    console.error('[Firebase] Error saving task to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${TASKS_COLLECTION}/${task.id}`);
   }
 }
 
@@ -101,7 +161,7 @@ export async function deleteTaskFromFirestore(taskId: string, taskData?: Task): 
       await setDoc(delRef, cleanPayload, { merge: true });
     }
   } catch (error) {
-    console.error('[Firebase] Error deleting task from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${TASKS_COLLECTION}/${taskId}`);
   }
 }
 
@@ -123,7 +183,7 @@ export async function bulkDeleteTasksFromFirestore(taskIds: string[], tasksList:
     });
     await batch.commit();
   } catch (error) {
-    console.error('[Firebase] Error bulk deleting tasks:', error);
+    handleFirestoreError(error, OperationType.DELETE, TASKS_COLLECTION);
   }
 }
 
@@ -139,7 +199,7 @@ export async function restoreTaskInFirestore(taskId: string, taskData: Task): Pr
     const taskRef = doc(db, TASKS_COLLECTION, taskId);
     await setDoc(taskRef, { ...taskData, updatedAt: new Date().toISOString() }, { merge: true });
   } catch (error) {
-    console.error('[Firebase] Error restoring task:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${TASKS_COLLECTION}/${taskId}`);
   }
 }
 
@@ -148,7 +208,7 @@ export async function restoreTaskInFirestore(taskId: string, taskData: Task): Pr
  */
 export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (err: any) => void) {
   try {
-    const q = collection(db, TASKS_COLLECTION);
+    const q = query(collection(db, TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -159,7 +219,7 @@ export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (er
         onUpdate(tasks);
       },
       err => {
-        console.warn('[Firebase] Tasks onSnapshot listener warning:', err);
+        handleFirestoreError(err, OperationType.LIST, TASKS_COLLECTION);
         if (onError) onError(err);
       }
     );
@@ -174,7 +234,7 @@ export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (er
  */
 export function onDeletedTasksSnapshot(onUpdate: (tasks: Task[]) => void) {
   try {
-    const q = collection(db, DELETED_TASKS_COLLECTION);
+    const q = query(collection(db, DELETED_TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -185,7 +245,7 @@ export function onDeletedTasksSnapshot(onUpdate: (tasks: Task[]) => void) {
         onUpdate(delTasks);
       },
       err => {
-        console.warn('[Firebase] DeletedTasks onSnapshot notice:', err);
+        handleFirestoreError(err, OperationType.LIST, DELETED_TASKS_COLLECTION);
       }
     );
   } catch {
@@ -206,7 +266,7 @@ export async function saveNotificationToFirestore(notification: AppNotification)
     });
     await setDoc(notifRef, cleanPayload, { merge: true });
   } catch (error) {
-    console.error('[Firebase] Error saving notification:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${NOTIFICATIONS_COLLECTION}/${notification.id}`);
   }
 }
 
@@ -215,7 +275,7 @@ export async function saveNotificationToFirestore(notification: AppNotification)
  */
 export function onNotificationsSnapshot(onUpdate: (notifications: AppNotification[]) => void) {
   try {
-    const q = collection(db, NOTIFICATIONS_COLLECTION);
+    const q = query(collection(db, NOTIFICATIONS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -225,7 +285,7 @@ export function onNotificationsSnapshot(onUpdate: (notifications: AppNotificatio
         });
         onUpdate(notifs);
       },
-      err => console.warn('[Firebase] Notifications notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, NOTIFICATIONS_COLLECTION)
     );
   } catch {
     return () => {};
@@ -236,13 +296,14 @@ export function onNotificationsSnapshot(onUpdate: (notifications: AppNotificatio
  * Seed initial tasks to Firestore if collection is empty
  */
 export async function seedInitialTasksIfEmpty(initialTasks: Task[]): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_seeded_tasks_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
     const colRef = collection(db, TASKS_COLLECTION);
-    const snap = await getDocs(colRef);
+    const snap = await getDocs(query(colRef, limit(1)));
     if (snap.empty && Array.isArray(initialTasks) && initialTasks.length > 0) {
-      console.log('[Firebase] Seeding initial tasks to Firestore...');
       const batch = writeBatch(db);
-      initialTasks.forEach(task => {
+      initialTasks.slice(0, 400).forEach(task => {
         const tRef = doc(db, TASKS_COLLECTION, task.id);
         const clean: any = { ...task };
         Object.keys(clean).forEach(k => {
@@ -251,10 +312,10 @@ export async function seedInitialTasksIfEmpty(initialTasks: Task[]): Promise<voi
         batch.set(tRef, clean);
       });
       await batch.commit();
-      console.log('[Firebase] Seeded tasks successfully!');
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Seeding check notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, TASKS_COLLECTION);
   }
 }
 
@@ -274,7 +335,7 @@ export async function saveClientRenewalToFirestore(renewal: ClientRenewal): Prom
     cleanPayload.updatedAt = new Date().toISOString();
     await setDoc(renRef, cleanPayload, { merge: true });
   } catch (error) {
-    console.error('[Firebase] Error saving client renewal to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${CLIENT_RENEWALS_COLLECTION}/${renewal.id}`);
   }
 }
 
@@ -287,7 +348,7 @@ export async function deleteClientRenewalFromFirestore(renewalId: string): Promi
     const renRef = doc(db, CLIENT_RENEWALS_COLLECTION, renewalId);
     await deleteDoc(renRef);
   } catch (error) {
-    console.error('[Firebase] Error deleting client renewal from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${CLIENT_RENEWALS_COLLECTION}/${renewalId}`);
   }
 }
 
@@ -296,7 +357,7 @@ export async function deleteClientRenewalFromFirestore(renewalId: string): Promi
  */
 export function onClientRenewalsSnapshot(onUpdate: (renewals: ClientRenewal[]) => void) {
   try {
-    const q = collection(db, CLIENT_RENEWALS_COLLECTION);
+    const q = query(collection(db, CLIENT_RENEWALS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -308,7 +369,7 @@ export function onClientRenewalsSnapshot(onUpdate: (renewals: ClientRenewal[]) =
           onUpdate(list);
         }
       },
-      err => console.warn('[Firebase] Client renewals notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, CLIENT_RENEWALS_COLLECTION)
     );
   } catch {
     return () => {};
@@ -333,7 +394,7 @@ export async function saveChatMessageToFirestore(msg: ChatMessage): Promise<void
     cleanPayload.updatedAt = new Date().toISOString();
     await setDoc(msgRef, cleanPayload, { merge: true });
   } catch (error) {
-    console.error('[Firebase] Error saving chat message to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${CHAT_MESSAGES_COLLECTION}/${msg.id}`);
   }
 }
 
@@ -346,7 +407,7 @@ export async function deleteChatMessageFromFirestore(msgId: string): Promise<voi
     const msgRef = doc(db, CHAT_MESSAGES_COLLECTION, msgId);
     await deleteDoc(msgRef);
   } catch (error) {
-    console.error('[Firebase] Error deleting chat message from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${CHAT_MESSAGES_COLLECTION}/${msgId}`);
   }
 }
 
@@ -355,7 +416,7 @@ export async function deleteChatMessageFromFirestore(msgId: string): Promise<voi
  */
 export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => void) {
   try {
-    const q = collection(db, CHAT_MESSAGES_COLLECTION);
+    const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -367,7 +428,7 @@ export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => vo
         list.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
         onUpdate(list);
       },
-      err => console.warn('[Firebase] Chat messages notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, CHAT_MESSAGES_COLLECTION)
     );
   } catch {
     return () => {};
@@ -378,9 +439,11 @@ export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => vo
  * Seed initial chat messages if Firestore collection is empty
  */
 export async function seedInitialChatMessagesIfEmpty(initialMsgs: ChatMessage[]): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_seeded_chat_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
     if (!initialMsgs || initialMsgs.length === 0) return;
-    const q = collection(db, CHAT_MESSAGES_COLLECTION);
+    const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(1));
     const snap = await getDocs(q);
     if (snap.empty) {
       const batch = writeBatch(db);
@@ -393,10 +456,10 @@ export async function seedInitialChatMessagesIfEmpty(initialMsgs: ChatMessage[])
         batch.set(mRef, clean);
       });
       await batch.commit();
-      console.log('[Firebase] Seeded chat messages successfully!');
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Chat messages seeding check notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, CHAT_MESSAGES_COLLECTION);
   }
 }
 
@@ -404,8 +467,10 @@ export async function seedInitialChatMessagesIfEmpty(initialMsgs: ChatMessage[])
  * Purge any demo chat messages (pre-seeded placeholders) from Firestore
  */
 export async function purgeDemoChatMessagesFromFirestore(): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_purged_demo_chat_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
-    const q = collection(db, CHAT_MESSAGES_COLLECTION);
+    const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     const snap = await getDocs(q);
     if (!snap.empty) {
       const demoMsgIds = new Set([
@@ -435,11 +500,11 @@ export async function purgeDemoChatMessagesFromFirestore(): Promise<void> {
       });
       if (count > 0) {
         await batch.commit();
-        console.log(`[Firebase] Purged ${count} demo chat messages from Firestore.`);
       }
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Purge demo chat messages notice:', err);
+    handleFirestoreError(err, OperationType.DELETE, CHAT_MESSAGES_COLLECTION);
   }
 }
 
@@ -482,7 +547,7 @@ export async function saveTeamMemberToFirestore(member: TeamMember): Promise<voi
     await setDoc(memberRef, cleanPayload, { merge: true });
     console.log(`[Firebase] Team member ${member.name} (${member.id}) saved to Firestore successfully with updated password`);
   } catch (error) {
-    console.error('[Firebase] Error saving team member to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${TEAM_COLLECTION}/${member.id}`);
   }
 }
 
@@ -503,9 +568,8 @@ export async function saveTeamPasswordToFirestore(memberId: string, newPassword:
       },
       { merge: true }
     );
-    console.log(`[Firebase] Password updated in Firestore database for member: ${memberId}`);
   } catch (error) {
-    console.error('[Firebase] Error saving new password to Firestore:', error);
+    handleFirestoreError(error, OperationType.UPDATE, `${TEAM_COLLECTION}/${memberId}`);
   }
 }
 
@@ -517,9 +581,8 @@ export async function deleteTeamMemberFromFirestore(memberId: string): Promise<v
   try {
     const memberRef = doc(db, TEAM_COLLECTION, memberId);
     await deleteDoc(memberRef);
-    console.log(`[Firebase] Team member deleted from Firestore: ${memberId}`);
   } catch (error) {
-    console.error('[Firebase] Error deleting team member from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${TEAM_COLLECTION}/${memberId}`);
   }
 }
 
@@ -528,7 +591,7 @@ export async function deleteTeamMemberFromFirestore(memberId: string): Promise<v
  */
 export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
   try {
-    const q = collection(db, TEAM_COLLECTION);
+    const q = query(collection(db, TEAM_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -540,7 +603,7 @@ export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
           onUpdate(list);
         }
       },
-      err => console.warn('[Firebase] Team members notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, TEAM_COLLECTION)
     );
   } catch {
     return () => {};
@@ -551,11 +614,12 @@ export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
  * Seed initial team members to Firestore if collection is empty
  */
 export async function seedInitialTeamIfEmpty(initialTeam: TeamMember[]): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_seeded_team_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
     const colRef = collection(db, TEAM_COLLECTION);
-    const snap = await getDocs(colRef);
+    const snap = await getDocs(query(colRef, limit(1)));
     if (snap.empty && Array.isArray(initialTeam) && initialTeam.length > 0) {
-      console.log('[Firebase] Seeding initial team members to Firestore...');
       const batch = writeBatch(db);
       initialTeam.forEach(m => {
         const mRef = doc(db, TEAM_COLLECTION, m.id);
@@ -567,10 +631,10 @@ export async function seedInitialTeamIfEmpty(initialTeam: TeamMember[]): Promise
         batch.set(mRef, clean);
       });
       await batch.commit();
-      console.log('[Firebase] Seeded team members to Firestore successfully!');
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Team seeding check notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, TEAM_COLLECTION);
   }
 }
 
@@ -593,7 +657,7 @@ export async function saveAttendanceToFirestore(record: AttendanceRecord): Promi
     await setDoc(recordRef, cleanPayload, { merge: true });
     console.log(`[Firebase] Attendance record for ${record.memberName} (${record.date}) synced to Firestore`);
   } catch (error) {
-    console.error('[Firebase] Error saving attendance record to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${ATTENDANCE_COLLECTION}/${record.id}`);
   }
 }
 
@@ -606,7 +670,7 @@ export async function deleteAttendanceFromFirestore(recordId: string): Promise<v
     const recordRef = doc(db, ATTENDANCE_COLLECTION, recordId);
     await deleteDoc(recordRef);
   } catch (error) {
-    console.error('[Firebase] Error deleting attendance record from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${ATTENDANCE_COLLECTION}/${recordId}`);
   }
 }
 
@@ -615,7 +679,7 @@ export async function deleteAttendanceFromFirestore(recordId: string): Promise<v
  */
 export function onAttendanceSnapshot(onUpdate: (records: AttendanceRecord[]) => void) {
   try {
-    const q = collection(db, ATTENDANCE_COLLECTION);
+    const q = query(collection(db, ATTENDANCE_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -627,7 +691,7 @@ export function onAttendanceSnapshot(onUpdate: (records: AttendanceRecord[]) => 
           onUpdate(list);
         }
       },
-      err => console.warn('[Firebase] Attendance snapshot notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, ATTENDANCE_COLLECTION)
     );
   } catch {
     return () => {};
@@ -653,7 +717,7 @@ export async function saveMeetingToFirestore(meeting: Meeting): Promise<void> {
     await setDoc(meetingRef, cleanPayload, { merge: true });
     console.log(`[Firebase] Meeting "${meeting.title}" synced to Firestore across all accounts & devices`);
   } catch (error) {
-    console.error('[Firebase] Error saving meeting to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${MEETINGS_COLLECTION}/${meeting.id}`);
   }
 }
 
@@ -665,9 +729,8 @@ export async function deleteMeetingFromFirestore(meetingId: string): Promise<voi
   try {
     const meetingRef = doc(db, MEETINGS_COLLECTION, meetingId);
     await deleteDoc(meetingRef);
-    console.log(`[Firebase] Meeting deleted from Firestore: ${meetingId}`);
   } catch (error) {
-    console.error('[Firebase] Error deleting meeting from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${MEETINGS_COLLECTION}/${meetingId}`);
   }
 }
 
@@ -676,7 +739,7 @@ export async function deleteMeetingFromFirestore(meetingId: string): Promise<voi
  */
 export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
   try {
-    const q = collection(db, MEETINGS_COLLECTION);
+    const q = query(collection(db, MEETINGS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -688,7 +751,7 @@ export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
           onUpdate(list);
         }
       },
-      err => console.warn('[Firebase] Meetings snapshot notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, MEETINGS_COLLECTION)
     );
   } catch {
     return () => {};
@@ -699,11 +762,12 @@ export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
  * Seed initial meetings to Firestore if collection is empty
  */
 export async function seedInitialMeetingsIfEmpty(initialMeetings: Meeting[]): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_seeded_meetings_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
     const colRef = collection(db, MEETINGS_COLLECTION);
-    const snap = await getDocs(colRef);
+    const snap = await getDocs(query(colRef, limit(1)));
     if (snap.empty && Array.isArray(initialMeetings) && initialMeetings.length > 0) {
-      console.log('[Firebase] Seeding initial meetings to Firestore...');
       const batch = writeBatch(db);
       initialMeetings.forEach(m => {
         const mRef = doc(db, MEETINGS_COLLECTION, m.id);
@@ -715,10 +779,10 @@ export async function seedInitialMeetingsIfEmpty(initialMeetings: Meeting[]): Pr
         batch.set(mRef, clean);
       });
       await batch.commit();
-      console.log('[Firebase] Seeded meetings to Firestore successfully!');
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Meetings seeding check notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, MEETINGS_COLLECTION);
   }
 }
 
@@ -741,7 +805,7 @@ export async function saveLeadToFirestore(lead: Lead): Promise<void> {
     await setDoc(leadRef, cleanPayload, { merge: true });
     console.log(`[Firebase] Lead "${lead.name}" (${lead.company}) synced to Firestore in real-time`);
   } catch (error) {
-    console.error('[Firebase] Error saving lead to Firestore:', error);
+    handleFirestoreError(error, OperationType.WRITE, `${LEADS_COLLECTION}/${lead.id}`);
   }
 }
 
@@ -760,10 +824,8 @@ export async function deleteLeadFromFirestore(leadId: string): Promise<void> {
       const delRef = doc(db, DELETED_LEADS_COLLECTION, leadId);
       await setDoc(delRef, { id: leadId, deletedAt: new Date().toISOString() }, { merge: true });
     } catch {}
-
-    console.log(`[Firebase] Lead deleted from Firestore: ${leadId}`);
   } catch (error) {
-    console.error('[Firebase] Error deleting lead from Firestore:', error);
+    handleFirestoreError(error, OperationType.DELETE, `${LEADS_COLLECTION}/${leadId}`);
   }
 }
 
@@ -772,7 +834,7 @@ export async function deleteLeadFromFirestore(leadId: string): Promise<void> {
  */
 export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
   try {
-    const q = collection(db, LEADS_COLLECTION);
+    const q = query(collection(db, LEADS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -782,7 +844,7 @@ export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
         });
         onUpdate(list);
       },
-      err => console.warn('[Firebase] Leads snapshot notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, LEADS_COLLECTION)
     );
   } catch {
     return () => {};
@@ -794,7 +856,7 @@ export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
  */
 export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void) {
   try {
-    const q = collection(db, DELETED_LEADS_COLLECTION);
+    const q = query(collection(db, DELETED_LEADS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -804,7 +866,7 @@ export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void)
         });
         onUpdate(ids);
       },
-      err => console.warn('[Firebase] DeletedLeads snapshot notice:', err)
+      err => handleFirestoreError(err, OperationType.LIST, DELETED_LEADS_COLLECTION)
     );
   } catch {
     return () => {};
@@ -815,11 +877,12 @@ export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void)
  * Seed initial leads to Firestore if collection is empty
  */
 export async function seedInitialLeadsIfEmpty(initialLeads: Lead[]): Promise<void> {
+  const sentinelKey = 'swiftmynd_fs_seeded_leads_v1';
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
   try {
     const colRef = collection(db, LEADS_COLLECTION);
-    const snap = await getDocs(colRef);
+    const snap = await getDocs(query(colRef, limit(1)));
     if (snap.empty && Array.isArray(initialLeads) && initialLeads.length > 0) {
-      console.log('[Firebase] Seeding initial leads to Firestore...');
       const batch = writeBatch(db);
       initialLeads.forEach(lead => {
         const lRef = doc(db, LEADS_COLLECTION, lead.id);
@@ -831,10 +894,10 @@ export async function seedInitialLeadsIfEmpty(initialLeads: Lead[]): Promise<voi
         batch.set(lRef, clean);
       });
       await batch.commit();
-      console.log('[Firebase] Seeded leads to Firestore successfully!');
     }
+    markSeedSentinel(sentinelKey, safeLocalStorage);
   } catch (err) {
-    console.warn('[Firebase] Leads seeding check notice:', err);
+    handleFirestoreError(err, OperationType.WRITE, LEADS_COLLECTION);
   }
 }
 

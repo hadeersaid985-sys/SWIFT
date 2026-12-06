@@ -40,6 +40,7 @@ import { WorkQueueView } from './components/workqueue/WorkQueueView';
 import { GlobalLiveNotification } from './components/common/GlobalLiveNotification';
 import { NotificationPermissionBanner } from './components/common/NotificationPermissionBanner';
 import { MeetingAlarmModal } from './components/meetings/MeetingAlarmModal';
+import { LeadFollowUpAlarmModal } from './components/leads/LeadFollowUpAlarmModal';
 import { ShieldAlert, ArrowLeft, UserCheck, KeyRound, LogIn, LogOut, BellRing, Sparkles } from 'lucide-react';
 
 interface ErrorBoundaryProps {
@@ -411,6 +412,9 @@ const AppContent: React.FC = () => {
 
       {/* Meeting Alarm & Reminders Modal (Alerts 1h, 30m, and start time like an alarm clock) */}
       <MeetingAlarmModal />
+
+      {/* Lead Follow-up Alarm Modal (Alerts Sales & Admin 3 times per day on contact dates with sound & popup) */}
+      <LeadFollowUpAlarmModal />
     </div>
   );
 };

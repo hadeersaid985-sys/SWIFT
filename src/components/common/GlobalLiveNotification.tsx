@@ -144,6 +144,8 @@ export const GlobalLiveNotification: React.FC = () => {
       } else if (msg?.senderId) {
         setActiveChat(msg.senderId, 'dm');
       }
+    } else if (toast.type === 'lead') {
+      setActiveTab('leads');
     } else if (toast.type === 'task') {
       setActiveTab('tasks');
     } else if (toast.type === 'mention') {
@@ -164,13 +166,19 @@ export const GlobalLiveNotification: React.FC = () => {
         const isChat = toast.type === 'chat';
         const isMention = toast.type === 'mention';
         const isTask = toast.type === 'task';
+        const isLead = toast.type === 'lead';
 
         let badgeColor = 'text-emerald-400';
         let borderColor = 'border-emerald-500/40';
         let barGradient = 'from-emerald-400 via-teal-400 to-cyan-400';
         let btnGradient = 'from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500';
 
-        if (isMention) {
+        if (isLead) {
+          badgeColor = 'text-fuchsia-300';
+          borderColor = 'border-purple-500/50';
+          barGradient = 'from-purple-400 via-fuchsia-400 to-amber-400';
+          btnGradient = 'from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500';
+        } else if (isMention) {
           badgeColor = 'text-purple-400';
           borderColor = 'border-purple-500/50';
           barGradient = 'from-purple-400 via-violet-400 to-indigo-400';
@@ -202,14 +210,18 @@ export const GlobalLiveNotification: React.FC = () => {
                 ) : (
                   <div
                     className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-white shadow-inner bg-gradient-to-br ${
-                      isMention
+                      isLead
+                        ? 'from-purple-600 to-fuchsia-700'
+                        : isMention
                         ? 'from-purple-600 to-indigo-700'
                         : isTask
                         ? 'from-amber-600 to-orange-700'
                         : 'from-emerald-600 to-teal-700'
                     }`}
                   >
-                    {isMention ? (
+                    {isLead ? (
+                      <BellRing className="w-5 h-5" />
+                    ) : isMention ? (
                       <AtSign className="w-5 h-5" />
                     ) : isTask ? (
                       <CheckSquare className="w-5 h-5" />
@@ -220,10 +232,10 @@ export const GlobalLiveNotification: React.FC = () => {
                 )}
                 <span className="absolute -bottom-1 -right-1 flex h-4 w-4">
                   <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    isMention ? 'bg-purple-400' : isTask ? 'bg-amber-400' : 'bg-emerald-400'
+                    isLead || isMention ? 'bg-purple-400' : isTask ? 'bg-amber-400' : 'bg-emerald-400'
                   }`}></span>
                   <span className={`relative inline-flex rounded-full h-4 w-4 border-2 border-slate-900 ${
-                    isMention ? 'bg-purple-500' : isTask ? 'bg-amber-500' : 'bg-emerald-500'
+                    isLead || isMention ? 'bg-purple-500' : isTask ? 'bg-amber-500' : 'bg-emerald-500'
                   }`}></span>
                 </span>
               </div>
@@ -257,7 +269,13 @@ export const GlobalLiveNotification: React.FC = () => {
                     className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold transition-all shadow-md active:scale-95 text-white bg-gradient-to-r ${btnGradient}`}
                   >
                     <span>
-                      {isChat ? 'فتح المحادثة والرد' : isMention ? 'عرض المنشن والمهمة' : 'عرض المهمة في لوحة العمل'}
+                      {isChat
+                        ? 'فتح المحادثة والرد'
+                        : isLead
+                        ? 'فتح صفحة العملاء المحتملين'
+                        : isMention
+                        ? 'عرض المنشن والمهمة'
+                        : 'عرض المهمة في لوحة العمل'}
                     </span>
                     <ArrowLeft className="w-3.5 h-3.5" />
                   </button>

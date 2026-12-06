@@ -33,10 +33,15 @@ import {
   BadgePercent,
   CheckSquare,
   Square,
-  ChevronDown
+  ChevronDown,
+  Bell,
+  BellRing,
+  Volume2
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { Lead, LeadNegotiationEntry } from '../../types/crm';
+import { meetingAlarm } from '../../utils/meetingAlarmSound';
+import { LEAD_ALARM_PREVIEW_EVENT } from './LeadFollowUpAlarmModal';
 
 export const LeadsView: React.FC = () => {
   const {
@@ -113,7 +118,8 @@ export const LeadsView: React.FC = () => {
     assignedTeamMemberIds: [] as string[],
     followUpDate: '',
     followUpTime: '11:00',
-    followUpNotes: ''
+    followUpNotes: '',
+    alarmSoundEnabled: true
   });
 
   // Modal 4: Interaction Log Modal State (سجل التعاملات والمكالمات مع الأرقام)
@@ -345,7 +351,8 @@ export const LeadsView: React.FC = () => {
       assignedTeamMemberIds: lead.assignedTeamMemberIds || (lead.assignedToId ? [lead.assignedToId] : []),
       followUpDate: lead.followUpDate || '',
       followUpTime: lead.followUpTime || '11:00',
-      followUpNotes: lead.followUpNotes || ''
+      followUpNotes: lead.followUpNotes || '',
+      alarmSoundEnabled: lead.alarmSoundEnabled !== false
     });
   };
 
@@ -377,6 +384,7 @@ export const LeadsView: React.FC = () => {
       followUpDate: editForm.followUpDate ? editForm.followUpDate : undefined,
       followUpTime: editForm.followUpTime ? editForm.followUpTime : undefined,
       followUpNotes: editForm.followUpNotes?.trim() || undefined,
+      alarmSoundEnabled: editForm.alarmSoundEnabled,
       detailedDescription: editForm.detailedDescription.trim(),
       negotiationsHistory: editForm.negotiationsHistory.trim(),
       leadType: hasNonAdminAssignees ? 'sales' : 'admin',
@@ -521,7 +529,16 @@ export const LeadsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent(LEAD_ALARM_PREVIEW_EVENT))}
+              className="px-3.5 py-2 rounded-xl text-xs font-black bg-white text-rose-700 hover:bg-rose-50 transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
+              title="فتح نافذة منبه متابعة العملاء وتشغيل الرنين الصوتي الآن"
+            >
+              <BellRing className="w-4 h-4" />
+              <span>فتح منبه اليوم (صوت + بوب أب)</span>
+            </button>
             <button
               onClick={() => setFilterOnlyDueToday(!filterOnlyDueToday)}
               className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm ${
@@ -552,13 +569,22 @@ export const LeadsView: React.FC = () => {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              متابعة عملاء المبيعات، توثيق جولات التفاوض، تحديد السعر النهائي بالجنيه، وإسناد كل عميل للموظف المصرح له.
+              متابعة عملاء المبيعات، توثيق جولات التفاوض، تحديد السعر النهائي بالجنيه، ومنبه صوتي + بوب أب 3 مرات يومياً لمواعيد التواصل.
             </p>
           </div>
         </div>
 
-        {/* TOP ACTION BAR: إضافة عميل محتمل جديد من الأعلى مباشرة */}
+        {/* TOP ACTION BAR: إضافة عميل محتمل جديد + تشغيل منبه المتابعات */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent(LEAD_ALARM_PREVIEW_EVENT))}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black rounded-xl shadow-2xs transition-all cursor-pointer"
+            title="معاينة وتشغيل منبه متابعة العملاء (صوت ورنين + نافذة بوب أب) 3 مرات يومياً"
+          >
+            <BellRing className="w-4 h-4 text-amber-600" />
+            <span>منبه العملاء (3 مرات يومياً)</span>
+          </button>
           <button
             onClick={() => setOpenQuickModal('lead')}
             className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-black rounded-xl shadow-xs transition-all cursor-pointer hover:scale-[1.01]"
@@ -893,20 +919,46 @@ export const LeadsView: React.FC = () => {
                       </div>
 
                       {lead.followUpDate ? (
-                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/60">
-                          <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900">
-                            <span>{lead.followUpDate}</span>
-                            {lead.followUpTime && (
-                              <span className="text-slate-500 font-normal">({lead.followUpTime})</span>
-                            )}
+                        <div className="space-y-1.5 pt-1 border-t border-slate-200/60">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900">
+                              <span>{lead.followUpDate}</span>
+                              {lead.followUpTime && (
+                                <span className="text-slate-500 font-normal">({lead.followUpTime})</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal(lead)}
+                              className="text-[10px] font-bold text-purple-700 hover:text-purple-900 underline cursor-pointer"
+                            >
+                              تعديل الموعد ✏️
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(lead)}
-                            className="text-[10px] font-bold text-purple-700 hover:text-purple-900 underline cursor-pointer"
-                          >
-                            تعديل الموعد ✏️
-                          </button>
+                          {lead.status !== 'صفقة ناجحة (Won)' && lead.status !== 'غير مؤهل' && (
+                            <div className="flex items-center justify-between text-[10px] bg-amber-50/90 border border-amber-200/80 text-amber-900 px-2 py-1 rounded-lg">
+                              <span className="flex items-center gap-1 font-bold">
+                                <Bell className="w-3 h-3 text-amber-600 shrink-0" />
+                                <span>
+                                  {lead.alarmSoundEnabled === false
+                                    ? 'تنبيه صامت (بوب أب فقط)'
+                                    : 'منبه نشط: 3 تنبيهات بصوت + بوب أب'}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  meetingAlarm.playAlarm('lead');
+                                }}
+                                title="تجربة صوت رنين منبه العملاء"
+                                className="px-1.5 py-0.5 bg-amber-200/80 hover:bg-amber-300 text-amber-950 rounded font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Volume2 className="w-3 h-3" />
+                                <span>رنين</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="pt-0.5">
@@ -1895,6 +1947,27 @@ export const LeadsView: React.FC = () => {
                     placeholder="مثال: الاتصال بالسيد لمناقشة تخفيض السعر النهائي أو اعتماد العقد..."
                     className="w-full bg-white border border-purple-200 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-purple-600"
                   />
+                </div>
+
+                {/* Alarm sound toggle & test button (3x daily reminders) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-purple-200/70">
+                  <label className="flex items-center gap-2 text-xs font-bold text-purple-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editForm.alarmSoundEnabled}
+                      onChange={e => setEditForm({ ...editForm, alarmSoundEnabled: e.target.checked })}
+                      className="rounded text-purple-600 cursor-pointer"
+                    />
+                    <span>تشغيل رنين المنبه الصوتي والبوب أب (3 مرات في يوم المتابعة)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => meetingAlarm.playAlarm('lead')}
+                    className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>تجربة صوت المنبه</span>
+                  </button>
                 </div>
               </div>
 
