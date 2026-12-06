@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import {
+  ServicePackageKey,
+  buildMonthlyTasksForPackage,
+  calculateLeadConversionCommission,
+  generatePortalShareToken,
+  toLocalDateKey
+} from '../utils/crmPowerFeatures';
+import {
   Task,
   TaskStatus,
   TaskPriority,
@@ -313,7 +320,22 @@ interface CRMContextType {
   updateAccountMonthlyTask: (clientId: string, taskId: string, updates: Partial<AccountMonthlyTask>) => void;
   deleteAccountMonthlyTask: (clientId: string, taskId: string) => void;
   setClientAccountManager: (clientId: string, managerId: string, managerName: string) => void;
-  convertLeadToClientAndHandoff: (leadId: string, data: { serviceName: string; amount: number; planCycle: 'شهري' | 'ربع سنوي' | 'نصف سنوي' | 'سنوي'; currency?: string; assignedTeamIds: string[]; onboardingNotes?: string }) => void;
+  convertLeadToClientAndHandoff: (
+    leadId: string,
+    data: {
+      serviceName: string;
+      amount: number;
+      planCycle: 'شهري' | 'ربع سنوي' | 'نصف سنوي' | 'سنوي';
+      currency?: string;
+      assignedTeamIds: string[];
+      onboardingNotes?: string;
+      packageKey?: ServicePackageKey;
+      generateMonthlyPackageTasks?: boolean;
+      accountManagerId?: string;
+      commissionRate?: number;
+      salesOwnerId?: string;
+    }
+  ) => { clientId: string; tasksCreated: number; commissionAmount: number; portalShareToken: string } | void;
   renewalsDueSoonCount: number;
   visibleLeads: Lead[]; // كل الليدز للأدمن، والموكلين للموظف
   isSalesUser: boolean; // هل المستخدم في قسم المبيعات أو أدمن
@@ -3562,7 +3584,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // تحويل ليد محتمل من السيلز إلى عميل رسمي وتسليمه لباقي التيم
+  // تحويل ليد محتمل من السيلز إلى عميل رسمي + توليد باقة التاسكات الشهرية + حساب عمولة السيلز تلقائياً
   const convertLeadToClientAndHandoff = (
     leadId: string,
     data: {
@@ -3572,58 +3594,120 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currency?: string;
       assignedTeamIds: string[];
       onboardingNotes?: string;
+      packageKey?: ServicePackageKey;
+      generateMonthlyPackageTasks?: boolean;
+      accountManagerId?: string;
+      commissionRate?: number;
+      salesOwnerId?: string;
     }
   ) => {
     const lead = leads.find(l => l.id === leadId);
     if (!lead) return;
 
+    const now = new Date();
     const newClientId = 'ren-' + Date.now();
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = toLocalDateKey(now);
+    const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const portalShareToken = generatePortalShareToken();
 
-    const d = new Date();
+    const d = new Date(now.getTime());
     if (data.planCycle === 'شهري') d.setMonth(d.getMonth() + 1);
     else if (data.planCycle === 'ربع سنوي') d.setMonth(d.getMonth() + 3);
     else if (data.planCycle === 'نصف سنوي') d.setMonth(d.getMonth() + 6);
     else d.setFullYear(d.getFullYear() + 1);
-    const renewalDateStr = d.toISOString().split('T')[0];
+    const renewalDateStr = toLocalDateKey(d);
+
+    const accManager =
+      (data.accountManagerId ? team.find(m => m.id === data.accountManagerId) : null) ||
+      team.find(m => m.isAccountManager && data.assignedTeamIds.includes(m.id)) ||
+      team.find(m => m.isAccountManager) ||
+      null;
+
+    const shouldGeneratePackage = data.generateMonthlyPackageTasks !== false;
+    const chosenPackageKey: ServicePackageKey = data.packageKey || 'social_full';
+    const generatedPack = shouldGeneratePackage
+      ? buildMonthlyTasksForPackage({
+          packageKey: chosenPackageKey,
+          clientRenewalId: newClientId,
+          clientName: lead.name,
+          companyName: lead.company || lead.name,
+          team,
+          preferredTeamIds: data.assignedTeamIds,
+          accountManagerId: accManager?.id,
+          accountManagerName: accManager?.name,
+          fallbackAssigneeId: data.assignedTeamIds[0] || currentUser.id,
+          now
+        })
+      : { monthlyTasks: [], boardTasks: [], assignedMemberIds: data.assignedTeamIds };
+
+    const finalAssignedIds = Array.from(
+      new Set([
+        ...(data.assignedTeamIds || []),
+        ...generatedPack.assignedMemberIds,
+        ...(accManager?.id ? [accManager.id] : [])
+      ])
+    ).filter(Boolean);
+
+    const salesOwnerId = data.salesOwnerId || lead.assignedToId || currentUser.id;
+    const salesOwnerMember = team.find(m => m.id === salesOwnerId) || currentUser;
+    const currency = data.currency || lead.currency || brandConfig.systemCurrency || 'ج.م';
+
+    // Carry over sales negotiation history into client notes for seamless handoff
+    const handoffNotesFromLead = (lead.negotiationEntries || []).slice(0, 8).map((entry, idx) => ({
+      id: `note-lead-${Date.now()}-${idx}`,
+      text: `[سجل السيلز - ${entry.type}] ${entry.summary}${entry.finalPrice ? ` (السعر: ${entry.finalPrice.toLocaleString()} ${currency})` : ''}`,
+      authorName: entry.authorName || salesOwnerMember?.name || currentUser.name,
+      date: entry.date || todayStr
+    }));
 
     const newClient: ClientRenewal = {
       id: newClientId,
       clientName: lead.name,
-      company: lead.company,
+      company: lead.company || lead.name,
+      projectDescription: data.onboardingNotes || lead.detailedDescription || lead.notes || '',
       phone: lead.phone,
-      whatsappNumber: lead.phone.replace(/[^0-9]/g, ''),
+      whatsappNumber: (lead.phone || '').replace(/[^0-9]/g, ''),
       email: lead.email,
       serviceName: data.serviceName,
       planCycle: data.planCycle,
       amount: data.amount,
-      currency: data.currency || brandConfig.systemCurrency || 'ج.م',
+      currency,
+      startDate: todayStr,
       renewalDate: renewalDateStr,
+      monthlyDeliveryDate: renewalDateStr,
       status: 'active',
       firstSubscribedAt: `${todayStr} 10:00`,
       totalRenewalsCount: 1,
       notes: data.onboardingNotes || `تم تسليم العميل من فريق المبيعات بنجاح. ملاحظات الليد: ${lead.notes || ''}`,
-      managedBy: currentUser.name,
-      contractNumber: `CNT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
+      managedBy: accManager?.name || currentUser.name,
+      accountManagerId: accManager?.id,
+      accountManagerName: accManager?.name,
+      contractNumber: `CNT-${now.getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
       createdAt: todayStr,
-      assignedTeamMemberIds: data.assignedTeamIds.length > 0 ? data.assignedTeamIds : [currentUser.id, 'user-1'],
+      assignedTeamMemberIds: finalAssignedIds.length > 0 ? finalAssignedIds : [currentUser.id, 'user-1'],
       sheetUrl: lead.sheetUrl,
-      sheetTitle: lead.sheetTitle || `شيت بيانات ${lead.company}`,
-      onboardingStage: 'استلام من السيلز',
+      sheetTitle: lead.sheetTitle || `شيت بيانات ${lead.company || lead.name}`,
+      onboardingStage: 'قيد التهيئة والتنفيذ',
       leadSourceId: lead.id,
+      packageType: chosenPackageKey,
+      salesOwnerId,
+      portalShareToken,
+      portalEnabled: true,
+      monthlyTasks: generatedPack.monthlyTasks,
       clientNotes: [
         {
           id: 'note-' + Date.now(),
-          text: `تم إغلاق الصفقة بنجاح ونقل العميل من المبيعات إلى فريق العمل والتنفيذ.`,
+          text: `تم إغلاق الصفقة بنجاح (Won) وتوليد ${generatedPack.monthlyTasks.length} مهمة شهرية وتوزيعها على الفريق مع حساب عمولة المبيعات تلقائياً.`,
           authorName: currentUser.name,
-          date: new Date().toLocaleDateString('ar-SA')
-        }
+          date: todayStr
+        },
+        ...handoffNotesFromLead
       ],
       folderFiles: [
         ...(lead.folderFiles || []),
         {
           id: 'doc-' + Date.now(),
-          name: `بريف_تسليم_المبيعات_${lead.company}.pdf`,
+          name: `بريف_تسليم_المبيعات_${lead.company || lead.name}.pdf`,
           category: 'بريف فني',
           size: '1.2 MB',
           type: 'application/pdf',
@@ -3635,46 +3719,162 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setClientRenewals(prev => [newClient, ...prev]);
 
-    setLeads(prev =>
-      prev.map(l =>
-        l.id === leadId
-          ? {
-              ...l,
-              status: 'صفقة ناجحة (Won)',
-              isConvertedToClient: true,
-              convertedClientId: newClientId,
-              convertedAt: todayStr
-            }
-          : l
-      )
+    // Sync new renewal to server immediately for cross-device & public portal readiness
+    fetch('/api/renewals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ renewal: newClient })
+    }).catch(() => {});
+
+    // Mark lead as Won & Converted and persist
+    const updatedLeadPayload: Partial<Lead> = {
+      status: 'صفقة ناجحة (Won)',
+      finalPrice: data.amount,
+      isConvertedToClient: true,
+      convertedClientId: newClientId,
+      convertedAt: todayStr,
+      lastContactedAt: todayStr,
+      updatedAt: now.toISOString()
+    };
+    updateLead(leadId, updatedLeadPayload);
+
+    // Distribute auto-generated monthly package tasks (or fallback onboarding task) to the Team Tasks Board
+    let tasksCreated = 0;
+    if (generatedPack.boardTasks.length > 0) {
+      generatedPack.boardTasks.forEach(bt => {
+        addTask(bt);
+        tasksCreated += 1;
+      });
+    } else {
+      const targetAssigneeId = finalAssignedIds[0] || currentUser.id;
+      addTask({
+        title: `تهيئة وتسليم مشروع: ${lead.company || lead.name} (${data.serviceName})`,
+        description: `تم تحويل العميل من المبيعات ونقله لباقي التيم. ملاحظات: ${data.onboardingNotes || 'لا توجد'}`,
+        assignedToId: targetAssigneeId,
+        priority: 'urgent',
+        status: 'todo',
+        startDate: todayStr,
+        dueDate: toLocalDateKey(new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000)),
+        dueTime: '12:00',
+        category: 'تقني',
+        estimatedHours: 6,
+        totalLoggedMinutes: 0,
+        isTimerRunning: false,
+        relatedTo: { type: 'client', id: newClientId, name: lead.company || lead.name },
+        clientRenewalId: newClientId,
+        clientName: lead.name,
+        company: lead.company || lead.name,
+        subtasks: [
+          { id: `sub-1-${Date.now()}`, title: 'مراجعة متطلبات العميل وبريف المبيعات', completed: false },
+          { id: `sub-2-${Date.now()}`, title: 'مكالمة التعارف والتهيئة وتحديد موعد التسليم', completed: false }
+        ],
+        timeLogs: []
+      });
+      tasksCreated = 1;
+    }
+
+    // Record Won Deal automatically
+    const dealId = 'deal-' + Date.now();
+    const wonDeal: Deal = {
+      id: dealId,
+      title: `${data.serviceName} — ${lead.company || lead.name}`,
+      company: lead.company || lead.name,
+      contactName: lead.name,
+      contactEmail: lead.email || '',
+      contactPhone: lead.phone || '',
+      value: data.amount,
+      currency,
+      stage: 'مغلقة ناجحة',
+      probability: 100,
+      expectedCloseDate: todayStr,
+      assignedToId: salesOwnerId,
+      createdAt: todayStr,
+      notes: data.onboardingNotes
+    };
+    setDeals(prev => [wonDeal, ...prev]);
+
+    // Calculate and credit Sales Commission automatically for the current month
+    const commissionCalc = calculateLeadConversionCommission({
+      dealAmount: data.amount,
+      commissionRatePercent: data.commissionRate
+    });
+
+    const newCommissionDeal: SalesCommissionDeal = {
+      id: 'cd-' + Date.now(),
+      dealId,
+      clientName: lead.company ? `${lead.name} (${lead.company})` : lead.name,
+      dealValue: data.amount,
+      currency,
+      closedDate: todayStr,
+      commissionRate: commissionCalc.rate,
+      commissionAmount: commissionCalc.amount,
+      notes: `عمولة تلقائية من تحويل العميل (${data.serviceName})`
+    };
+
+    setMonthlySalesCommissions(prev => {
+      const existingIdx = prev.findIndex(
+        c => c.memberId === salesOwnerId && c.month === currentMonthKey
+      );
+      if (existingIdx >= 0) {
+        return prev.map((c, i) => {
+          if (i !== existingIdx) return c;
+          const updatedDeals = [newCommissionDeal, ...(c.deals || [])];
+          const newAchieved = updatedDeals.reduce((sum, item) => sum + (item.dealValue || 0), 0);
+          const newBaseAmount = updatedDeals.reduce((sum, item) => sum + (item.commissionAmount || 0), 0);
+          const newAchRate = c.monthlyTarget > 0 ? (newAchieved / c.monthlyTarget) * 100 : 100;
+          const newTargetBonus = newAchRate >= 100 ? (c.targetBonusAmount || 2000) : 0;
+          return {
+            ...c,
+            deals: updatedDeals,
+            dealsCount: updatedDeals.length,
+            achievedSales: newAchieved,
+            achievementRate: Math.round(newAchRate * 10) / 10,
+            baseCommissionAmount: newBaseAmount,
+            targetBonusAmount: newTargetBonus,
+            totalCommission: newBaseAmount + newTargetBonus + (c.customAdjustmentAmount || 0),
+            updatedAt: now.toISOString()
+          };
+        });
+      }
+
+      const defaultTarget = 50000;
+      const achRate = Math.round((data.amount / defaultTarget) * 1000) / 10;
+      const newRecord: MonthlySalesCommissionRecord = {
+        id: `comm-${salesOwnerId}-${currentMonthKey}`,
+        month: currentMonthKey,
+        memberId: salesOwnerId,
+        memberName: salesOwnerMember?.name || currentUser.name,
+        memberAvatar: salesOwnerMember?.avatar,
+        monthlyTarget: defaultTarget,
+        achievedSales: data.amount,
+        achievementRate: achRate,
+        dealsCount: 1,
+        baseCommissionRate: commissionCalc.rate,
+        baseCommissionAmount: commissionCalc.amount,
+        targetBonusAmount: achRate >= 100 ? 2000 : 0,
+        customAdjustmentAmount: 0,
+        totalCommission: commissionCalc.amount + (achRate >= 100 ? 2000 : 0),
+        currency,
+        payoutStatus: 'draft',
+        deals: [newCommissionDeal],
+        updatedAt: now.toISOString()
+      };
+      return [newRecord, ...prev];
+    });
+
+    confetti({ particleCount: 90, spread: 75, origin: { y: 0.6 } });
+    logActivity(
+      'deal',
+      'تحويل عميل لعقد + تاسكات شهرية + عمولة مبيعات 🚀',
+      `تم تحويل (${lead.company || lead.name}) وإنشاء ${tasksCreated} مهمة وتوثيق عمولة ${commissionCalc.amount.toLocaleString()} ${currency}`
     );
 
-    // Create onboarding task for assigned team member
-    const targetAssigneeId = data.assignedTeamIds[0] || currentUser.id;
-    const newTask: Omit<Task, 'id' | 'createdAt'> = {
-      title: `تهيئة وتسليم مشروع: ${lead.company} (${data.serviceName})`,
-      description: `تم تحويل العميل من المبيعات ونقله لباقي التيم. المطلوب التواصل مع العميل وبدء مرحلة الإعداد والتنفيذ. ملاحظات: ${data.onboardingNotes || 'لا توجد'}`,
-      assignedToId: targetAssigneeId,
-      priority: 'urgent',
-      status: 'todo',
-      startDate: todayStr,
-      dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      dueTime: '12:00',
-      category: 'تقني',
-      estimatedHours: 6,
-      totalLoggedMinutes: 0,
-      isTimerRunning: false,
-      subtasks: [
-        { id: `sub-1-${Date.now()}`, title: 'مراجعة متطلبات العميل وبريف المبيعات', completed: false },
-        { id: `sub-2-${Date.now()}`, title: 'مكالمة التعارف والتهيئة وتحديد موعد التسليم', completed: false },
-        { id: `sub-3-${Date.now()}`, title: 'إنشاء مجلد العميل ومشاركة شيت المتابعة', completed: false }
-      ],
-      timeLogs: []
+    return {
+      clientId: newClientId,
+      tasksCreated,
+      commissionAmount: commissionCalc.amount,
+      portalShareToken
     };
-    addTask(newTask);
-
-    confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-    logActivity('deal', 'تحويل ليد إلى عميل وتسليمه للتيم', `قام ${currentUser.name} بتحويل العميل (${lead.company}) ونقله لباقي التيم`);
   };
 
   // فلترة ظهور العملاء والليدز: كله بيظهر للادمن، بينما الموظف يرى فقط الموكلين له
@@ -5238,9 +5438,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ]));
 
         const hasSalesAssignee = assignedIds.some(mId => mId && mId !== 'user-1');
+        const didContactNow = Boolean(
+          updates.lastContactedAt ||
+            updates.negotiationEntries ||
+            updates.followUpNotes ||
+            (updates.status && updates.status !== l.status && updates.status !== 'جديد')
+        );
         const fresh: Lead = {
           ...l,
           ...updates,
+          updatedAt: updates.updatedAt || new Date().toISOString(),
+          lastContactedAt: updates.lastContactedAt || (didContactNow ? toLocalDateKey(new Date()) : l.lastContactedAt),
           mentionedUserIds: combinedMentions,
           leadType: updates.leadType ?? (hasSalesAssignee ? 'sales' : l.leadType),
           isSalesLead: updates.isSalesLead !== undefined ? updates.isSalesLead : (hasSalesAssignee ? true : l.isSalesLead)

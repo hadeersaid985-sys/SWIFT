@@ -51,6 +51,7 @@ import { SwiftMyndLogo } from './common/SwiftMyndLogo';
 import { QuickAttendanceWidget } from './attendance/QuickAttendanceWidget';
 import { SystemClockWidget } from './common/SystemClockWidget';
 import { WeeklyExecutiveModal } from './reports/WeeklyExecutiveModal';
+import { EndOfDaySnapshotModal } from './reports/EndOfDaySnapshotModal';
 import {
   isSoundNotificationEnabled,
   setSoundNotificationEnabled,
@@ -159,6 +160,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [showSearchPopover, setShowSearchPopover] = useState(false);
   const [showWeeklyModal, setShowWeeklyModal] = useState(false);
+  const [showEodSnapshotModal, setShowEodSnapshotModal] = useState(false);
   const [isSoundOn, setIsSoundOn] = useState<boolean>(() => isSoundNotificationEnabled());
 
   // Top action confirmation modal
@@ -793,6 +795,20 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
           )}
         </button>
 
+        {/* Admin End-of-Day Executive Snapshot Button (ملخص نهاية اليوم للمدير) */}
+        {isManagerUser && (
+          <button
+            type="button"
+            data-testid="open-eod-snapshot-btn"
+            onClick={() => setShowEodSnapshotModal(true)}
+            className="flex items-center gap-1 px-2.5 py-1 text-indigo-800 hover:text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg text-xs font-black transition-colors cursor-pointer shrink-0"
+            title="لوحة ملخص نهاية اليوم التلقائية للمدير (التواصل، المهام، الساعات، التحصيلات ونسخ واتساب)"
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
+            <span className="hidden xl:inline">ملخص نهاية اليوم</span>
+          </button>
+        )}
+
         {/* Team Chat Quick Button - Hidden on mobile as it is already in the mobile bottom bar */}
         <button
           onClick={() => setActiveTab('chat')}
@@ -1425,6 +1441,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
       <WeeklyExecutiveModal
         isOpen={showWeeklyModal}
         onClose={() => setShowWeeklyModal(false)}
+      />
+
+      {/* End-of-Day Executive Snapshot Modal */}
+      <EndOfDaySnapshotModal
+        isOpen={showEodSnapshotModal}
+        onClose={() => setShowEodSnapshotModal(false)}
       />
     </header>
   );

@@ -36,12 +36,24 @@ import {
   ChevronDown,
   Bell,
   BellRing,
-  Volume2
+  Volume2,
+  History,
+  Snowflake,
+  AlertTriangle,
+  Copy
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { Lead, LeadNegotiationEntry } from '../../types/crm';
 import { meetingAlarm } from '../../utils/meetingAlarmSound';
 import { LEAD_ALARM_PREVIEW_EVENT } from './LeadFollowUpAlarmModal';
+import { ClientActivityTimelineModal } from '../clients/ClientActivityTimelineModal';
+import {
+  SERVICE_PACKAGE_PRESETS,
+  ServicePackageKey,
+  calculateLeadConversionCommission,
+  evaluateLeadStaleness,
+  getStaleLeadsSummary
+} from '../../utils/crmPowerFeatures';
 
 export const LeadsView: React.FC = () => {
   const {
@@ -57,6 +69,7 @@ export const LeadsView: React.FC = () => {
     addLeadNegotiation,
     setOpenQuickModal,
     leadsDueFollowUpTodayCount,
+    calls: callLogs,
     currentUser,
     isManager,
     isSalesUser,
@@ -67,6 +80,9 @@ export const LeadsView: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterSalesMember, setFilterSalesMember] = useState('all');
   const [filterOnlyDueToday, setFilterOnlyDueToday] = useState(false);
+  const [filterOnlyStale, setFilterOnlyStale] = useState(false);
+  const [timelineLead, setTimelineLead] = useState<Lead | null>(null);
+  const [lastCreatedPortalUrl, setLastCreatedPortalUrl] = useState<string | null>(null);
   const [viewMode, setViewModeState] = useState<'cards' | 'table'>(() => {
     try {
       const saved = localStorage.getItem('swiftmynd_crm_leads_view_mode');
@@ -131,12 +147,17 @@ export const LeadsView: React.FC = () => {
     dealingsStatus: 'مهتم جداً'
   });
 
-  // Modal 5: Handoff to Team Modal State (تسليم العميل المحتمل لباقي التيم)
+  // Modal 5: Handoff to Team Modal State (تحويل لصفقة ناجحة + عقد + تاسكات شهرية + عمولة سيلز)
   const [handoffModalLead, setHandoffModalLead] = useState<Lead | null>(null);
   const [handoffForm, setHandoffForm] = useState({
-    serviceName: 'استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)',
+    serviceName: SERVICE_PACKAGE_PRESETS[0].label,
+    packageKey: 'social_full' as ServicePackageKey,
+    generateMonthlyPackageTasks: true,
+    accountManagerId: '',
+    commissionRate: 5,
+    salesOwnerId: '',
     amount: 2500,
-    planCycle: 'سنوي' as 'شهري' | 'ربع سنوي' | 'نصف سنوي' | 'سنوي',
+    planCycle: 'شهري' as 'شهري' | 'ربع سنوي' | 'نصف سنوي' | 'سنوي',
     currency: 'ج.م',
     assignedTeamIds: [] as string[],
     onboardingNotes: ''
@@ -200,6 +221,9 @@ export const LeadsView: React.FC = () => {
     return isSalesL;
   }).length;
 
+  // Stale / Cold leads summary for current user scope
+  const staleLeadsSummary = getStaleLeadsSummary(activeLeadsList, callLogs);
+
   // Filter leads
   const filteredLeads = activeLeadsList.filter(l => {
     // Admin distinction between Admin leads and Sales leads
@@ -210,6 +234,7 @@ export const LeadsView: React.FC = () => {
     }
 
     if (filterStatus !== 'all' && l.status !== filterStatus) return false;
+    if (filterOnlyStale && !evaluateLeadStaleness(l, callLogs).isStale) return false;
     if (filterSalesMember !== 'all') {
       const assigned = l.assignedTeamMemberIds || (l.assignedToId ? [l.assignedToId] : []);
       const mentions = l.mentionedUserIds || [];
@@ -428,13 +453,20 @@ export const LeadsView: React.FC = () => {
     });
   };
 
-  // Open Handoff Modal
+  // Open Handoff / Lead Won Wizard Modal
   const handleOpenHandoff = (lead: Lead) => {
+    const defaultAccManager = team.find(m => m.isAccountManager)?.id || '';
+    const defaultSalesOwner = lead.assignedToId || currentUser.id;
     setHandoffModalLead(lead);
     setHandoffForm({
-      serviceName: 'استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)',
-      amount: lead.finalPrice || lead.estimatedValue || 2500,
-      planCycle: 'سنوي',
+      serviceName: SERVICE_PACKAGE_PRESETS[0].label,
+      packageKey: 'social_full',
+      generateMonthlyPackageTasks: true,
+      accountManagerId: defaultAccManager,
+      commissionRate: 5,
+      salesOwnerId: defaultSalesOwner,
+      amount: lead.finalPrice || lead.estimatedValue || 5000,
+      planCycle: 'شهري',
       currency: lead.currency || 'ج.م',
       assignedTeamIds:
         lead.assignedTeamMemberIds && lead.assignedTeamMemberIds.length > 0
@@ -446,40 +478,109 @@ export const LeadsView: React.FC = () => {
     });
   };
 
-  // Submit Handoff to Team
+  // Submit Handoff to Team (1-Click Lead Won -> Client Renewal + Monthly Tasks + Sales Commission)
   const handleConfirmHandoff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!handoffModalLead) return;
 
-    convertLeadToClientAndHandoff(handoffModalLead.id, {
+    const result = convertLeadToClientAndHandoff(handoffModalLead.id, {
       serviceName: handoffForm.serviceName,
       amount: Number(handoffForm.amount) || 2500,
       planCycle: handoffForm.planCycle,
       currency: handoffForm.currency,
       assignedTeamIds: handoffForm.assignedTeamIds,
-      onboardingNotes: handoffForm.onboardingNotes
+      onboardingNotes: handoffForm.onboardingNotes,
+      packageKey: handoffForm.packageKey,
+      generateMonthlyPackageTasks: handoffForm.generateMonthlyPackageTasks,
+      accountManagerId: handoffForm.accountManagerId || undefined,
+      commissionRate: Number(handoffForm.commissionRate) || 5,
+      salesOwnerId: handoffForm.salesOwnerId || undefined
     });
 
     const leadName = handoffModalLead.name;
     setHandoffModalLead(null);
-    setHandoffSuccessNotice(`تم نقل العميل "${leadName}" بنجاح إلى ملفات العملاء وتكليف الفريق بالمهام الرسمية 🚀`);
-    setTimeout(() => setHandoffSuccessNotice(null), 6000);
+    if (result && result.portalShareToken && typeof window !== 'undefined') {
+      setLastCreatedPortalUrl(`${window.location.origin}/?portal=${result.portalShareToken}`);
+    } else {
+      setLastCreatedPortalUrl(null);
+    }
+    const extraDetails = result
+      ? ` — تم توليد ${result.tasksCreated} مهمة شهرية وتوزيعها وحساب عمولة ${result.commissionAmount.toLocaleString()} ${handoffForm.currency} تلقائياً`
+      : '';
+    setHandoffSuccessNotice(`تم تحويل "${leadName}" إلى صفقة ناجحة وعميل رسمي${extraDetails} 🚀`);
+    setTimeout(() => setHandoffSuccessNotice(null), 10000);
   };
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in">
       {/* Success Notification Alert */}
       {handoffSuccessNotice && (
-        <div className="bg-emerald-600 text-white p-3.5 rounded-2xl shadow-md flex items-center justify-between gap-3 animate-in slide-in-from-top-2">
+        <div className="bg-emerald-600 text-white p-3.5 rounded-2xl shadow-md flex flex-wrap items-center justify-between gap-3 animate-in slide-in-from-top-2">
           <div className="flex items-center gap-2 text-xs font-black">
-            <Sparkles className="w-4 h-4 text-emerald-200" />
+            <Sparkles className="w-4 h-4 text-emerald-200 shrink-0" />
             <span>{handoffSuccessNotice}</span>
           </div>
+          <div className="flex items-center gap-2">
+            {lastCreatedPortalUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(lastCreatedPortalUrl).catch(() => {});
+                }}
+                className="px-3 py-1 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>نسخ رابط بوابة العميل</span>
+              </button>
+            )}
+            <button
+              onClick={() => setActiveTab('renewals')}
+              className="px-3 py-1 bg-white text-emerald-800 rounded-xl text-xs font-bold hover:bg-emerald-50 cursor-pointer"
+            >
+              الانتقال لملفات العملاء 📁
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Stale / Cold Leads Alert Banner (مؤشر العميل البارد وتنبيه ركود السيلز) */}
+      {staleLeadsSummary.staleCount > 0 && (
+        <div
+          data-testid="stale-leads-alert-banner"
+          className="bg-gradient-to-l from-sky-50 via-indigo-50 to-rose-50 border border-rose-200/80 p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center shrink-0">
+              <Snowflake className="w-5 h-5 text-rose-600" />
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-black text-slate-900 flex flex-wrap items-center gap-2">
+                <span>تنبيه ركود السيلز: يوجد {staleLeadsSummary.staleCount} عميل بارد بدون تحديث لأكثر من 3 أيام</span>
+                {staleLeadsSummary.criticalCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                    {staleLeadsSummary.criticalCount} راكد +5 أيام ❄️
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
+                تواصل مع العملاء الباردين الآن أو وثّق آخر تحديث في السجل الزمني حتى لا تضيع الفرص الساخنة.
+              </p>
+            </div>
+          </div>
+
           <button
-            onClick={() => setActiveTab('renewals')}
-            className="px-3 py-1 bg-white text-emerald-800 rounded-xl text-xs font-bold hover:bg-emerald-50 cursor-pointer"
+            type="button"
+            data-testid="filter-stale-leads-btn"
+            onClick={() => setFilterOnlyStale(prev => !prev)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer shrink-0 border ${
+              filterOnlyStale
+                ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                : 'bg-white text-rose-700 border-rose-300 hover:bg-rose-50'
+            }`}
           >
-            الانتقال لملفات العملاء 📁
+            {filterOnlyStale
+              ? `عرض جميع العملاء (${activeLeadsList.length})`
+              : `عرض العملاء الباردين فقط (${staleLeadsSummary.staleCount}) ❄️`}
           </button>
         </div>
       )}
@@ -765,11 +866,18 @@ export const LeadsView: React.FC = () => {
             const assignedMembers = team.filter(m =>
               (lead.assignedTeamMemberIds || (lead.assignedToId ? [lead.assignedToId] : [])).includes(m.id)
             );
+            const staleness = evaluateLeadStaleness(lead, callLogs);
 
             return (
               <div
                 key={lead.id}
-                className="bg-white rounded-2xl border border-slate-200 shadow-xs hover:shadow-md transition-all p-4 flex flex-col justify-between space-y-3 relative group hover:border-purple-300"
+                className={`bg-white rounded-2xl border shadow-xs hover:shadow-md transition-all p-4 flex flex-col justify-between space-y-3 relative group hover:border-purple-300 ${
+                  staleness.level === 'critical'
+                    ? 'border-rose-300 ring-1 ring-rose-100'
+                    : staleness.level === 'cold'
+                    ? 'border-amber-300'
+                    : 'border-slate-200'
+                }`}
               >
                 {/* 1. Header: Name, Company, Score & Source Badge */}
                 <div className="space-y-1.5">
@@ -779,6 +887,23 @@ export const LeadsView: React.FC = () => {
                         <h3 className="font-black text-sm text-slate-900 group-hover:text-purple-700 transition-colors">
                           {lead.name}
                         </h3>
+                        {staleness.isStale && (
+                          <span
+                            title={staleness.label}
+                            className={`text-[9px] px-1.5 py-0.5 rounded font-black inline-flex items-center gap-0.5 border ${
+                              staleness.level === 'critical'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : 'bg-amber-100 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            {staleness.level === 'critical' ? (
+                              <Snowflake className="w-2.5 h-2.5" />
+                            ) : (
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                            )}
+                            <span>{staleness.shortLabel}</span>
+                          </span>
+                        )}
                         {lead.leadType === 'admin' || (assignedMembers.length === 1 && assignedMembers[0].id === 'user-1') ? (
                           <span className="text-[9px] bg-slate-100 text-slate-700 border border-slate-300 px-1.5 py-0.2 rounded font-black flex items-center gap-0.5">
                             <Shield className="w-2.5 h-2.5 text-slate-500" />
@@ -1065,30 +1190,45 @@ export const LeadsView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 7. Handoff to Team or Converted Badge */}
-                {lead.isConvertedToClient ? (
-                  <div className="bg-emerald-50 border border-emerald-200 p-2 rounded-xl flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-black text-emerald-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>تم تسليمه للتيم بنجاح كعميل رسمي 🤝</span>
-                    </span>
-                    <button
-                      onClick={() => setActiveTab('renewals')}
-                      className="text-[10px] font-black bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-lg cursor-pointer shrink-0"
-                    >
-                      عرض الملف ↗
-                    </button>
-                  </div>
-                ) : (
+                {/* 7. Activity Timeline & 1-Click Lead Won Handoff */}
+                <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => handleOpenHandoff(lead)}
-                    className="w-full py-2 px-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black shadow-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:scale-[1.01]"
-                    title="نقل العميل لباقي التيم وتوزيع المهام وصلاحيات الرؤية"
+                    type="button"
+                    data-testid={`open-lead-timeline-${lead.id}`}
+                    onClick={() => setTimelineLead(lead)}
+                    className="py-2 px-2.5 bg-slate-100 hover:bg-indigo-50 text-slate-800 hover:text-indigo-800 border border-slate-200 hover:border-indigo-300 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer transition-colors shrink-0"
+                    title="السجل الزمني الكامل للعميل (المكالمات، الواتساب، تغييرات السعر، الاجتماعات، والتاسكات)"
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>نقل العميل لباقي التيم (Handoff) 🚀</span>
+                    <History className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>السجل الزمني</span>
                   </button>
-                )}
+
+                  {lead.isConvertedToClient ? (
+                    <div className="flex-1 bg-emerald-50 border border-emerald-200 p-1.5 px-2 rounded-xl flex items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-black text-emerald-800 flex items-center gap-1 truncate">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate">تم التحويل لعقد رسمي 🤝</span>
+                      </span>
+                      <button
+                        onClick={() => setActiveTab('renewals')}
+                        className="text-[10px] font-black bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-lg cursor-pointer shrink-0"
+                      >
+                        الملف ↗
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`open-lead-won-handoff-${lead.id}`}
+                      onClick={() => handleOpenHandoff(lead)}
+                      className="flex-1 py-2 px-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-[11px] font-black shadow-xs flex items-center justify-center gap-1 cursor-pointer transition-all hover:scale-[1.01]"
+                      title="تحويل إلى صفقة ناجحة (Won) وإنشاء عقد العميل وتوليد باقة التاسكات الشهرية وحساب عمولة السيلز بضغطة زر"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>تحويل لعقد + تاسكات 🚀</span>
+                    </button>
+                  )}
+                </div>
 
                 {/* 8. Card Footer: Status Select, Edit, and Delete */}
                 <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
@@ -1096,7 +1236,14 @@ export const LeadsView: React.FC = () => {
                     <span className="text-[10px] text-slate-400 font-bold">الحالة:</span>
                     <select
                       value={lead.status}
-                      onChange={e => updateLead(lead.id, { status: e.target.value as any })}
+                      onChange={e => {
+                        const nextStatus = e.target.value as Lead['status'];
+                        if (nextStatus === 'صفقة ناجحة (Won)' && !lead.isConvertedToClient) {
+                          handleOpenHandoff(lead);
+                        } else {
+                          updateLead(lead.id, { status: nextStatus });
+                        }
+                      }}
                       className="bg-white border border-slate-200 text-slate-800 rounded-lg px-2 py-0.5 text-[11px] font-bold focus:outline-none cursor-pointer"
                     >
                       <option value="جديد">جديد</option>
@@ -2220,6 +2367,57 @@ export const LeadsView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Auto Monthly Tasks Package Preset Selector */}
+              <div className="space-y-2 p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-black text-indigo-950 text-xs flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <span>توليد باقة التاسكات الشهرية تلقائياً وتوزيعها على الفريق:</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={handoffForm.generateMonthlyPackageTasks}
+                      onChange={e =>
+                        setHandoffForm(prev => ({ ...prev, generateMonthlyPackageTasks: e.target.checked }))
+                      }
+                      className="w-4 h-4 rounded text-indigo-600"
+                    />
+                    <span>تفعيل التوليد التلقائي</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {SERVICE_PACKAGE_PRESETS.map(preset => {
+                    const selected = handoffForm.packageKey === preset.key;
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() =>
+                          setHandoffForm(prev => ({
+                            ...prev,
+                            packageKey: preset.key,
+                            serviceName: preset.label,
+                            planCycle: preset.defaultCycle
+                          }))
+                        }
+                        className={`text-right p-2.5 rounded-xl border transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                            : 'bg-white text-slate-800 border-slate-200 hover:border-indigo-300'
+                        }`}
+                      >
+                        <div className="text-xs font-black">{preset.shortLabel}</div>
+                        <div className={`text-[10px] mt-0.5 ${selected ? 'text-indigo-100' : 'text-slate-500'}`}>
+                          {preset.deliverables.length} مهام شهرية تلقائية
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-2">
                 <label className="block font-black text-slate-800">باقة الخدمة المتفق عليها: *</label>
                 <input
@@ -2227,12 +2425,12 @@ export const LeadsView: React.FC = () => {
                   required
                   value={handoffForm.serviceName}
                   onChange={e => setHandoffForm({ ...handoffForm, serviceName: e.target.value })}
-                  placeholder="مثال: استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)"
+                  placeholder="مثال: باقة سوشيال ميديا + تصميمات + إعلانات ممولة"
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none focus:border-purple-500"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-black text-slate-800 mb-1">قيمة التعاقد ({handoffForm.currency}): *</label>
                   <input
@@ -2257,6 +2455,45 @@ export const LeadsView: React.FC = () => {
                     <option value="سنوي">سنوي</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="block font-black text-slate-800 mb-1">عمولة السيلز التلقائية (%):</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    value={handoffForm.commissionRate}
+                    onChange={e => setHandoffForm({ ...handoffForm, commissionRate: Number(e.target.value) })}
+                    className="w-full bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-xs font-black text-emerald-800 font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Live Commission & Account Manager Preview Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-emerald-50/70 border border-emerald-200 p-3 rounded-2xl">
+                <div>
+                  <label className="block text-[11px] font-black text-emerald-950 mb-1">الأكونت مانجر المسؤول عن الحساب:</label>
+                  <select
+                    value={handoffForm.accountManagerId}
+                    onChange={e => setHandoffForm(prev => ({ ...prev, accountManagerId: e.target.value }))}
+                    className="w-full bg-white border border-emerald-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                  >
+                    <option value="">تعيين تلقائي حسب المتاح</option>
+                    {team.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-col justify-center">
+                  <span className="text-[11px] font-bold text-emerald-800">العمولة المحتسبة تلقائياً لمسؤول السيلز:</span>
+                  <span className="text-base font-black text-emerald-700 font-mono mt-0.5">
+                    +{calculateLeadConversionCommission({ dealAmount: handoffForm.amount, commissionRatePercent: handoffForm.commissionRate }).amount.toLocaleString()}{' '}
+                    {handoffForm.currency} ({handoffForm.commissionRate}%)
+                  </span>
+                </div>
               </div>
 
               {/* Team Assignment for Handoff */}
@@ -2271,7 +2508,7 @@ export const LeadsView: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto p-1 bg-slate-50 rounded-2xl border border-slate-200">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-1 bg-slate-50 rounded-2xl border border-slate-200">
                   {team.map(member => {
                     const isChecked = handoffForm.assignedTeamIds.includes(member.id);
 
@@ -2335,15 +2572,24 @@ export const LeadsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  data-testid="confirm-lead-won-handoff-btn"
                   className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black shadow-md cursor-pointer flex items-center gap-2 hover:scale-[1.01] transition-all"
                 >
                   <Send className="w-4 h-4" />
-                  <span>تأكيد التسليم ونقل العميل للتيم 🚀</span>
+                  <span>تحويل لعقد + توليد التاسكات والعمولة 🚀</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+
+      {/* Unified Lead & Client Activity Timeline Modal */}
+      {timelineLead && (
+        <ClientActivityTimelineModal
+          lead={timelineLead}
+          onClose={() => setTimelineLead(null)}
+        />
       )}
     </div>
   );

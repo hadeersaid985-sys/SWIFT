@@ -63,6 +63,8 @@ import {
   CallType,
   CallOutcome
 } from '../../types/crm';
+import { ClientActivityTimelineModal } from '../clients/ClientActivityTimelineModal';
+import { generatePortalShareToken } from '../../utils/crmPowerFeatures';
 import { WhatsAppRenewalModal } from './WhatsAppRenewalModal';
 import { ClientInvoiceModal } from './ClientInvoiceModal';
 import { exportClientsToExcel } from '../../utils/excelExport';
@@ -703,6 +705,27 @@ export const ClientRenewalsView: React.FC = () => {
     addClientNote(currentDossierClient.id, newClientNoteInput.trim());
     setNewClientNoteInput('');
     showToast('تم حفظ الملاحظة في سجل العميل 📝');
+  };
+
+  const [timelineClient, setTimelineClient] = useState<ClientRenewal | null>(null);
+  const [portalShareClient, setPortalShareClient] = useState<ClientRenewal | null>(null);
+
+  const handleOpenClientPortalShare = (client: ClientRenewal) => {
+    let targetClient = client;
+    if (!client.portalShareToken) {
+      const newToken = generatePortalShareToken();
+      updateClientRenewal(client.id, {
+        portalShareToken: newToken,
+        portalEnabled: true
+      });
+      targetClient = { ...client, portalShareToken: newToken, portalEnabled: true };
+      fetch('/api/renewals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ renewal: targetClient })
+      }).catch(() => {});
+    }
+    setPortalShareClient(targetClient);
   };
 
   // Toast notification helper
@@ -1827,8 +1850,33 @@ export const ClientRenewalsView: React.FC = () => {
                       })()}
                     </div>
 
+                    {/* Quick Timeline & Public Client Portal Bar */}
+                    <div className="pt-2 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`client-timeline-btn-${client.id}`}
+                        onClick={() => setTimelineClient(client)}
+                        className="flex-1 py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1"
+                        title="عرض السجل الزمني الكامل للعميل (السيلز + المكالمات + الاجتماعات + التاسكات)"
+                      >
+                        <History className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>السجل الزمني</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`client-portal-btn-${client.id}`}
+                        onClick={() => handleOpenClientPortalShare(client)}
+                        className="flex-1 py-1.5 px-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1"
+                        title="رابط خاص للعميل (عرض فقط بدون تسجيل دخول) لمتابعة حالة الشغل ونسبة الإنجاز"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-sky-600" />
+                        <span>بوابة العميل 🔗</span>
+                      </button>
+                    </div>
+
                     {/* Footer Actions */}
-                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleOpenDossier(client)}
@@ -5438,6 +5486,133 @@ export const ClientRenewalsView: React.FC = () => {
           onClose={() => setInvoiceModalClient(null)}
         />
       )}
+
+      {/* Unified Client Activity Timeline Modal */}
+      {timelineClient && (
+        <ClientActivityTimelineModal
+          client={timelineClient}
+          onClose={() => setTimelineClient(null)}
+        />
+      )}
+
+      {/* Client Shareable Public Status Portal Modal */}
+      {portalShareClient && (() => {
+        const liveClient = clientRenewals.find(c => c.id === portalShareClient.id) || portalShareClient;
+        const token = liveClient.portalShareToken || '';
+        const portalUrl = typeof window !== 'undefined' && token ? `${window.location.origin}/?portal=${token}` : '';
+        const isEnabled = liveClient.portalEnabled !== false;
+        const waMessage = `أهلاً بحضرتك أ/ ${liveClient.clientName}،\nيمكنك متابعة حالة الشغل الجاري لـ ${liveClient.company} ونسبة الإنجاز ومواعيد التسليم مباشرة بدون تسجيل دخول عبر هذا الرابط الخاص:\n${portalUrl}`;
+        const cleanWa = (liveClient.whatsappNumber || liveClient.phone || '').replace(/[^\d]/g, '');
+        const waShareHref = cleanWa
+          ? `https://wa.me/${cleanWa.startsWith('0') && cleanWa.length === 11 ? '2' + cleanWa : cleanWa}?text=${encodeURIComponent(waMessage)}`
+          : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="client-portal-share-modal"
+            className="fixed inset-0 z-[9992] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+            dir="rtl"
+          >
+            <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200">
+              <div className="bg-gradient-to-l from-sky-700 via-indigo-700 to-slate-900 text-white p-5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-white/15 flex items-center justify-center">
+                    <Globe className="w-5 h-5 text-sky-200" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black">بوابة متابعة العميل (رابط مباشر)</h3>
+                    <p className="text-xs text-sky-100">{liveClient.company || liveClient.clientName}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPortalShareClient(null)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <p className="text-slate-600 leading-relaxed">
+                  هذا الرابط خاص بـ <strong className="text-slate-900">{liveClient.clientName}</strong> ويعرض له <strong>حالة أعمال الشهر ونسبة الإنجاز ومواعيد التسليم فقط</strong> بدون تسجيل دخول وبدون إظهار أي بيانات داخلية أو مهام سرية.
+                </p>
+
+                <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                  <span className="font-bold text-slate-800">حالة تفعيل الرابط للعميل:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextEnabled = !isEnabled;
+                      updateClientRenewal(liveClient.id, { portalEnabled: nextEnabled });
+                      fetch('/api/renewals', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ renewal: { ...liveClient, portalEnabled: nextEnabled } })
+                      }).catch(() => {});
+                      showToast(nextEnabled ? 'تم تفعيل بوابة العميل ✓' : 'تم إيقاف رابط بوابة العميل مؤقتاً 🔒');
+                    }}
+                    className={`px-3 py-1 rounded-xl font-black cursor-pointer transition-colors ${
+                      isEnabled
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : 'bg-rose-100 text-rose-800 border border-rose-300'
+                    }`}
+                  >
+                    {isEnabled ? 'مفعّل ويعمل ✓' : 'موقوف مؤقتاً 🔒'}
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-slate-700">الرابط الخاص للمشاركة:</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={portalUrl}
+                      dir="ltr"
+                      className="flex-1 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(portalUrl).catch(() => {});
+                        showToast('تم نسخ رابط بوابة متابعة العميل بنجاح! 📋');
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black cursor-pointer inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>نسخ</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <a
+                    href={portalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-center inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>معاينة بوابة العميل</span>
+                  </a>
+                  <a
+                    href={waShareHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-center inline-flex items-center justify-center gap-1.5"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>إرسال عبر واتساب</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ================= TOAST NOTIFICATION BANNER ================= */}
       {toastMessage && (

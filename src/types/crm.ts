@@ -199,6 +199,8 @@ export interface Lead {
   sheetTitle?: string; // عنوان الشيت (e.g. "شيت بيانات ومكالمات العميل")
   folderFiles?: ClientFileDocument[]; // ملفات وشيتات مرفقة بمجلد العميل المحتمل
   createdAt: string;
+  updatedAt?: string;
+  lastContactedAt?: string; // تاريخ آخر تواصل مع العميل المحتمل (YYYY-MM-DD أو ISO)
   isConvertedToClient?: boolean; // هل تم تحويله ونقله لباقي التيم كعميل رسمي
   convertedClientId?: string; // معرف العميل بعد التحويل
   convertedAt?: string;
@@ -542,6 +544,10 @@ export interface ClientRenewal {
   leadSourceId?: string;
   createdBy?: string;
   creatorName?: string;
+  portalShareToken?: string; // رمز مشاركة فريد لبوابة متابعة العميل (عرض فقط بدون تسجيل دخول)
+  portalEnabled?: boolean; // تفعيل أو إيقاف رابط بوابة متابعة العميل
+  packageType?: string; // نوع الباقة المختارة لتوليد التاسكات الشهرية
+  salesOwnerId?: string; // مسؤول المبيعات الذي أغلق الصفقة لحساب العمولة
 }
 
 // تسجيلات ميتنج العملاء المهمين (VIP Google Meet Recordings)

@@ -41,6 +41,7 @@ import { GlobalLiveNotification } from './components/common/GlobalLiveNotificati
 import { NotificationPermissionBanner } from './components/common/NotificationPermissionBanner';
 import { MeetingAlarmModal } from './components/meetings/MeetingAlarmModal';
 import { LeadFollowUpAlarmModal } from './components/leads/LeadFollowUpAlarmModal';
+import { PublicClientPortalView } from './components/clients/PublicClientPortalView';
 import { ShieldAlert, ArrowLeft, UserCheck, KeyRound, LogIn, LogOut, BellRing, Sparkles } from 'lucide-react';
 
 interface ErrorBoundaryProps {
@@ -78,6 +79,19 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
     return this.props.children;
   }
 }
+
+const getPublicPortalTokenFromUrl = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const queryToken = params.get('portal') || params.get('clientPortal');
+    if (queryToken && queryToken.trim().length >= 12) return queryToken.trim();
+
+    const pathMatch = window.location.pathname.match(/^\/portal\/([A-Za-z0-9_-]{12,80})\/?$/);
+    if (pathMatch && pathMatch[1]) return pathMatch[1];
+  } catch {}
+  return null;
+};
 
 const checkIsLoginUrl = () => {
   if (typeof window === 'undefined') return false;
@@ -120,6 +134,7 @@ const AppContent: React.FC = () => {
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isLoginPage, setIsLoginPage] = useState(checkIsLoginUrl);
   const [showLoginView, setShowLoginView] = useState(checkIsLoginUrl);
+  const [publicPortalToken, setPublicPortalToken] = useState<string | null>(getPublicPortalTokenFromUrl);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Automatically close mobile menu when tab changes
@@ -133,6 +148,7 @@ const AppContent: React.FC = () => {
       const isLogin = checkIsLoginUrl();
       setIsLoginPage(isLogin);
       setShowLoginView(isLogin);
+      setPublicPortalToken(getPublicPortalTokenFromUrl());
     };
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
@@ -199,6 +215,11 @@ const AppContent: React.FC = () => {
     }
     logoutUser();
   };
+
+  // Public Client Shareable Status Portal (Works read-only WITHOUT login)
+  if (publicPortalToken) {
+    return <PublicClientPortalView token={publicPortalToken} />;
+  }
 
   // حماية السيستم وخصوصية البيانات: إذا لم يكن المستخدم مسجل الدخول
   if (!isAuthenticated) {

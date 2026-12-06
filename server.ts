@@ -3,6 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
 import { sanitizeTaskIntegrity, mergeTaskIntegrity, mergeTasksListIntegrity } from './src/utils/taskCompletionIntegrity.ts';
+import { buildPublicClientPortalPayload, isValidPortalShareToken } from './src/utils/crmPowerFeatures.ts';
 
 async function startServer() {
   const app = express();
@@ -387,6 +388,30 @@ async function startServer() {
   // Health check
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+
+  // Public Read-Only Client Shareable Status Portal (No login required; strictly allowlisted projection only)
+  app.get('/api/public/client-portal/:token', (req, res) => {
+    try {
+      const token = String(req.params.token || '').trim();
+      if (!isValidPortalShareToken(token)) {
+        return res.status(404).json({ error: 'رابط متابعة العميل غير صالح أو غير مفعل' });
+      }
+      const data = readCurrentData();
+      const payload = buildPublicClientPortalPayload({
+        token,
+        clientRenewals: data.clientRenewals || [],
+        tasks: data.tasks || [],
+        brandConfig: data.brandConfig || null
+      });
+      if (!payload) {
+        return res.status(404).json({ error: 'تعذر العثور على بوابة المتابعة لهذا الرابط أو تم إيقافها' });
+      }
+      return res.json(payload);
+    } catch (err) {
+      console.error('Error in GET /api/public/client-portal/:token:', err);
+      return res.status(500).json({ error: 'حدث خطأ أثناء تحميل بوابة متابعة العميل' });
+    }
   });
 
   // Server-Sent Events (SSE) Live Stream for 0ms Real-Time Multi-Device Sync
