@@ -1,6 +1,12 @@
 import * as XLSX from 'xlsx';
-import type { SeoDailySheetEntry, SeoExcelSheetTemplate, TeamMember } from '../types/crm';
-import { CANONICAL_CODE_OWNERS, resolveMemberPrimaryCanonicalId } from './userIdentity';
+import type { SeoDailySheetEntry, SeoExcelSheetTemplate, Task, TeamMember } from '../types/crm';
+import {
+  CANONICAL_CODE_OWNERS,
+  getCanonicalUserId,
+  isTaskAssignedToUserStrict,
+  resolveMemberPrimaryCanonicalId
+} from './userIdentity';
+import { extractClientFromTask, isDemoWorkItem } from './workQueueUtils';
 
 export const DEFAULT_SEO_DAILY_COLUMNS: string[] = [
   'اسم العميل / الموقع',
@@ -217,4 +223,332 @@ export const exportSeoTemplateToExcel = (
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'نموذج التقرير اليومي للسيو');
   XLSX.writeFile(wb, template.fileName || `${brandName}-نموذج-شيت-تيم-السيو.xlsx`);
+};
+
+export const SEO_SYSTEM_TASKS_COLUMNS: string[] = [
+  'الموظف',
+  'كود الموظف',
+  'عنوان التاسك / المهمة',
+  'العميل / المشروع',
+  'القسم / التصنيف',
+  'الأولوية',
+  'الحالة',
+  'الوقت المسجل (دقيقة)',
+  'تاريخ الاستحقاق',
+  'رابط / مرجع',
+  'ملاحظات / تفاصيل التاسك'
+];
+
+export interface SeoDailySystemTaskRow {
+  taskId: string;
+  memberId: string;
+  memberName: string;
+  employeeCode: string;
+  title: string;
+  clientName: string;
+  category: string;
+  priorityLabel: string;
+  status: Task['status'];
+  statusLabel: string;
+  loggedMinutes: number;
+  dueDate: string;
+  externalUrl: string;
+  description: string;
+}
+
+export interface SeoDailySystemTasksSummary {
+  rows: SeoDailySystemTaskRow[];
+  aoaRows: string[][];
+  stats: {
+    total: number;
+    completed: number;
+    inProgress: number;
+    pending: number;
+    totalMinutes: number;
+  };
+}
+
+const mapTaskStatusLabel = (status: Task['status']): string => {
+  switch (status) {
+    case 'completed':
+      return 'مكتمل ✅';
+    case 'in_progress':
+      return 'قيد التنفيذ ⏳';
+    case 'review':
+      return 'بانتظار المراجعة 👀';
+    case 'todo':
+    default:
+      return 'قائمة الانتظار / معلق ⏸';
+  }
+};
+
+const mapTaskPriorityLabel = (priority?: Task['priority']): string => {
+  switch (priority) {
+    case 'urgent':
+      return 'عاجل';
+    case 'high':
+      return 'عالية';
+    case 'medium':
+      return 'متوسطة';
+    case 'low':
+      return 'منخفضة';
+    default:
+      return 'متوسطة';
+  }
+};
+
+const doesLogMatchDate = (
+  log: { startDate?: string; startTime?: string; createdAt?: string },
+  date: string
+): boolean => {
+  if (!log || !date) return false;
+  if (log.startDate === date) return true;
+  if (typeof log.startTime === 'string' && log.startTime.startsWith(date)) return true;
+  if (typeof log.createdAt === 'string' && log.createdAt.startsWith(date)) return true;
+  return false;
+};
+
+const computeTaskMinutesForDate = (task: Task, date: string): number => {
+  const logs = Array.isArray(task.timeLogs) ? task.timeLogs : [];
+  const dayLogs = logs.filter(l => doesLogMatchDate(l, date));
+  if (dayLogs.length > 0) {
+    return dayLogs.reduce((sum, l) => sum + (Number(l.durationMinutes) || 0), 0);
+  }
+  return Math.max(0, Math.round(Number(task.totalLoggedMinutes) || 0));
+};
+
+const doesTaskTouchDate = (task: Task, date: string): boolean => {
+  if (!date) return true;
+  if (
+    task.dueDate === date ||
+    task.startDate === date ||
+    task.actualCompletionDate === date
+  ) {
+    return true;
+  }
+  if (typeof task.completedAt === 'string' && task.completedAt.startsWith(date)) return true;
+  if (typeof task.updatedAt === 'string' && task.updatedAt.startsWith(date)) return true;
+  if (typeof task.createdAt === 'string' && task.createdAt.startsWith(date)) return true;
+  if (Array.isArray(task.timeLogs) && task.timeLogs.some(l => doesLogMatchDate(l, date))) {
+    return true;
+  }
+  if (task.isTimerRunning) return true;
+  return false;
+};
+
+const isMemberMentionedInTask = (task: Task, member: TeamMember): boolean => {
+  if (!Array.isArray(task.mentionedUserIds) || task.mentionedUserIds.length === 0) {
+    return false;
+  }
+  const memberCanon = resolveMemberPrimaryCanonicalId(member);
+  const memberIdLower = (member.id || '').trim().toLowerCase();
+  const memberUserLower = (member.username || '').trim().toLowerCase();
+
+  return task.mentionedUserIds.some(mid => {
+    const cleanMid = (mid || '').trim().toLowerCase();
+    if (!cleanMid) return false;
+    if (memberIdLower && cleanMid === memberIdLower) return true;
+    if (memberUserLower && cleanMid === memberUserLower) return true;
+    const midCanon = getCanonicalUserId(mid);
+    return Boolean(memberCanon && midCanon && memberCanon === midCanon);
+  });
+};
+
+const extractFirstUrlFromTask = (task: Task): string => {
+  const descMatch = String(task.description || '').match(/https?:\/\/[^\s)]+/i);
+  if (descMatch?.[0]) return descMatch[0];
+  const titleMatch = String(task.title || '').match(/https?:\/\/[^\s)]+/i);
+  if (titleMatch?.[0]) return titleMatch[0];
+  return '-';
+};
+
+export const buildSeoDailySystemTaskRows = (
+  tasks: Task[],
+  seoMembers: TeamMember[],
+  selectedDate: string,
+  mode: 'day_activity' | 'all_active' = 'day_activity'
+): SeoDailySystemTasksSummary => {
+  const cleanTasks = (tasks || []).filter(
+    t => t && !t.isPrivate && !isDemoWorkItem(t.id, t.title, t.clientName || t.relatedTo?.name || '')
+  );
+  const rows: SeoDailySystemTaskRow[] = [];
+  const seenPairs = new Set<string>();
+
+  for (const member of seoMembers || []) {
+    for (const task of cleanTasks) {
+      const belongsToMember =
+        isTaskAssignedToUserStrict(task, member) || isMemberMentionedInTask(task, member);
+      if (!belongsToMember) continue;
+      if (mode === 'day_activity' && !doesTaskTouchDate(task, selectedDate)) continue;
+
+      const pairKey = `${member.id}__${task.id}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+
+      const clientName = (extractClientFromTask(task) || '-').trim() || '-';
+      const loggedMinutes = computeTaskMinutesForDate(task, selectedDate);
+      const cleanDesc = String(task.description || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+
+      rows.push({
+        taskId: task.id,
+        memberId: member.id,
+        memberName: member.name,
+        employeeCode: member.employeeCode || '-',
+        title: task.title || '-',
+        clientName,
+        category: task.category || 'تسويق',
+        priorityLabel: mapTaskPriorityLabel(task.priority),
+        status: task.status,
+        statusLabel: mapTaskStatusLabel(task.status),
+        loggedMinutes,
+        dueDate: task.dueDate || '-',
+        externalUrl: extractFirstUrlFromTask(task),
+        description: cleanDesc || '-'
+      });
+    }
+  }
+
+  const aoaRows = rows.map(r => [
+    r.memberName,
+    r.employeeCode,
+    r.title,
+    r.clientName,
+    r.category,
+    r.priorityLabel,
+    r.statusLabel,
+    String(r.loggedMinutes),
+    r.dueDate,
+    r.externalUrl,
+    r.description
+  ]);
+
+  const completed = rows.filter(r => r.status === 'completed').length;
+  const inProgress = rows.filter(r => r.status === 'in_progress' || r.status === 'review').length;
+  const pending = rows.filter(r => r.status === 'todo').length;
+  const totalMinutes = rows.reduce((sum, r) => sum + r.loggedMinutes, 0);
+
+  return {
+    rows,
+    aoaRows,
+    stats: {
+      total: rows.length,
+      completed,
+      inProgress,
+      pending,
+      totalMinutes
+    }
+  };
+};
+
+export const mapSystemTasksToTemplateRows = (
+  systemRows: SeoDailySystemTaskRow[],
+  templateColumns: string[]
+): string[][] => {
+  const cols = templateColumns && templateColumns.length > 0 ? templateColumns : DEFAULT_SEO_DAILY_COLUMNS;
+  return systemRows.map(item =>
+    cols.map((col, idx) => {
+      const h = col.trim().toLowerCase();
+      if (h.includes('عميل') || h.includes('موقع') || h.includes('شركة') || h.includes('مشروع')) {
+        return item.clientName !== '-' ? item.clientName : item.title;
+      }
+      if (h.includes('موظف') || h.includes('مسؤول')) {
+        return item.memberName;
+      }
+      if (h.includes('مهمة') || h.includes('تاسك') || h.includes('نوع') || h.includes('عمل') || h.includes('عنوان')) {
+        return item.title;
+      }
+      if (h.includes('رابط') || h.includes('كلمة') || h.includes('مقال') || h.includes('صفحة') || h.includes('لينك')) {
+        return item.externalUrl !== '-' ? item.externalUrl : item.title;
+      }
+      if (h.includes('عدد') || h.includes('كمية') || h.includes('وقت') || h.includes('دقيقة')) {
+        return String(item.loggedMinutes > 0 ? `${item.loggedMinutes} د` : 1);
+      }
+      if (h.includes('حالة') || h.includes('تنفيذ') || h.includes('وضع')) {
+        return item.statusLabel;
+      }
+      if (h.includes('تاريخ') || h.includes('استحقاق') || h.includes('موعد')) {
+        return item.dueDate;
+      }
+      if (h.includes('ملاحظ') || h.includes('تفاصيل') || h.includes('وصف')) {
+        return item.description !== '-' ? item.description : item.title;
+      }
+      // Fallback positional mapping
+      if (idx === 0) return item.clientName !== '-' ? item.clientName : item.title;
+      if (idx === 1) return item.title;
+      if (idx === 2) return item.externalUrl !== '-' ? item.externalUrl : '';
+      if (idx === cols.length - 1) return item.description !== '-' ? item.description : '';
+      return '';
+    })
+  );
+};
+
+export const buildSeoSystemTasksWorkbook = (
+  date: string,
+  systemRows: SeoDailySystemTaskRow[]
+): XLSX.WorkBook => {
+  const aoa: string[][] = [
+    SEO_SYSTEM_TASKS_COLUMNS,
+    ...(systemRows.length > 0
+      ? systemRows.map(r => [
+          r.memberName,
+          r.employeeCode,
+          r.title,
+          r.clientName,
+          r.category,
+          r.priorityLabel,
+          r.statusLabel,
+          String(r.loggedMinutes),
+          r.dueDate,
+          r.externalUrl,
+          r.description
+        ])
+      : [SEO_SYSTEM_TASKS_COLUMNS.map(() => '')])
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  if (!ws['!views']) ws['!views'] = [];
+  ws['!views'].push({ rightToLeft: true });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, `تاسكات السيو ${date}`.slice(0, 31));
+  return wb;
+};
+
+export const exportSeoSystemTasksToExcel = (
+  date: string,
+  systemRows: SeoDailySystemTaskRow[],
+  brandName: string = 'سويفت مايند'
+) => {
+  const wb = buildSeoSystemTasksWorkbook(date, systemRows);
+  XLSX.writeFile(wb, `${brandName}-تجميع-تاسكات-السيو-من-السيستم-${date}.xlsx`);
+};
+
+export const buildFullSeoDualWorkbook = (
+  date: string,
+  entries: SeoDailySheetEntry[],
+  templateColumns: string[],
+  systemRows: SeoDailySystemTaskRow[]
+): XLSX.WorkBook => {
+  const sheet1Wb = buildConsolidatedSeoDayWorkbook(date, entries, templateColumns);
+  const sheet2Wb = buildSeoSystemTasksWorkbook(date, systemRows);
+
+  const wb = XLSX.utils.book_new();
+  const s1Name = sheet1Wb.SheetNames[0];
+  const s2Name = sheet2Wb.SheetNames[0];
+  XLSX.utils.book_append_sheet(wb, sheet1Wb.Sheets[s1Name], 'الشيت المعتمد وتقارير السيو');
+  XLSX.utils.book_append_sheet(wb, sheet2Wb.Sheets[s2Name], 'تجميع التاسكات اليومية');
+  return wb;
+};
+
+export const exportFullSeoDualWorkbook = (
+  date: string,
+  entries: SeoDailySheetEntry[],
+  templateColumns: string[],
+  systemRows: SeoDailySystemTaskRow[],
+  brandName: string = 'سويفت مايند'
+) => {
+  const wb = buildFullSeoDualWorkbook(date, entries, templateColumns, systemRows);
+  XLSX.writeFile(wb, `${brandName}-شيتات-تيم-السيو-الشاملة-${date}.xlsx`);
 };

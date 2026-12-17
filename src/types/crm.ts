@@ -1169,6 +1169,7 @@ export interface SeoExcelSheetTemplate {
   id: string;
   title: string;
   fileName?: string;
+  sheetUrl?: string;
   columns: string[];
   sampleRows?: string[][];
   memberSheetLinks?: Record<string, string>;
