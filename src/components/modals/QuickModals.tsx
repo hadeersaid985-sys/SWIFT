@@ -22,6 +22,7 @@ import {
 import { useCRM } from '../../context/CRMContext';
 import { TaskPriority, TaskStatus, DealStage, TeamMember } from '../../types/crm';
 import { generateStructuredTaskTemplate, isTaskDescriptionVague } from '../../utils/taskDescriptionUtils';
+import { generateUniqueEmployeeCode } from '../../utils/userIdentity';
 
 export const QuickModals: React.FC = () => {
   const {
@@ -427,7 +428,7 @@ export const QuickModals: React.FC = () => {
     const uName = memberUsername.trim() || memberName.replace(/\s+/g, '.').toLowerCase();
     addTeamMember({
       name: memberName,
-      employeeCode: `SM-${100 + team.length + 1}`,
+      employeeCode: generateUniqueEmployeeCode(team),
       role: memberRole,
       department: memberDept,
       email: memberEmail || `${uName}@swiftmynd.com`,

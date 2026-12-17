@@ -1,4 +1,4 @@
-import { Task, TaskStatus, TimeLogEntry } from '../types/crm';
+import type { Task, TaskStatus, TimeLogEntry } from '../types/crm';
 
 /**
  * Maximum continuous single timer session allowed without user interaction (e.g. 10 hours).

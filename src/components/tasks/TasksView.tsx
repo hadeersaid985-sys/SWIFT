@@ -2257,13 +2257,12 @@ export const TasksView: React.FC = () => {
                 return me ? [me, ...others] : accountManagerTeam.filter(m => !isAdminMember(m));
               }
 
-              // 4. Regular employee:
+              // 4. Regular employee: strictly show ONLY this employee's own column (never Team Leader / Account Manager / other members)
               return team.filter(
                 m =>
                   !isAdminMember(m) &&
                   (m.id === currentUser.id ||
-                  isTaskAssignedToUser({ id: 'dummy', title: '', assignedToId: m.id } as Task, currentUser) ||
-                  (m.username && currentUser.username && m.username.toLowerCase() === currentUser.username.toLowerCase()))
+                    (!m.id && m.username && currentUser.username && m.username.toLowerCase() === currentUser.username.toLowerCase()))
               );
             })().map(member => {
               const memberTasks = filteredTasks.filter(t => isTaskAssignedToUser(t, member));

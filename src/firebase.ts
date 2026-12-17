@@ -17,7 +17,7 @@ import {
   deleteField
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { Task, AppNotification, ClientRenewal, ChatMessage, TeamMember, AttendanceRecord, Meeting, Lead } from './types/crm';
+import { Task, AppNotification, ClientRenewal, ChatMessage, TeamMember, AttendanceRecord, Meeting, Lead, SeoExcelSheetTemplate, SeoDailySheetEntry } from './types/crm';
 import {
   OperationType,
   buildFirestoreErrorInfo,
@@ -25,6 +25,7 @@ import {
   hasSeedSentinel,
   isOfflineOrTransientFirestoreError,
   isPermissionDeniedError,
+  isQuotaExceededFirestoreError,
   markSeedSentinel
 } from './utils/firestoreResilience';
 
@@ -56,8 +57,8 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): void {
-  if (isOfflineOrTransientFirestoreError(error)) {
-    console.warn(`[Firebase] Transient/offline ${operationType} on ${path ?? 'root'}:`, error instanceof Error ? error.message : String(error));
+  if (isOfflineOrTransientFirestoreError(error) || isQuotaExceededFirestoreError(error)) {
+    console.warn(`[Firebase] Fallback mode (${operationType} on ${path ?? 'root'}):`, error instanceof Error ? error.message : String(error));
     return;
   }
 
@@ -900,6 +901,153 @@ export async function seedInitialLeadsIfEmpty(initialLeads: Lead[]): Promise<voi
     handleFirestoreError(err, OperationType.WRITE, LEADS_COLLECTION);
   }
 }
+
+const SEO_CONFIG_COLLECTION = 'seoConfig';
+const SEO_DAILY_REPORTS_COLLECTION = 'seoDailyReports';
+
+const encodeRowsForFirestore = (rows?: string[][]): Array<{ cells: string[] }> => {
+  if (!Array.isArray(rows)) return [];
+  return rows.map(r => ({ cells: Array.isArray(r) ? r.map(c => String(c ?? '')) : [] }));
+};
+
+const decodeRowsFromFirestore = (rowItems?: Array<{ cells?: string[] }> | string[][]): string[][] => {
+  if (!Array.isArray(rowItems)) return [];
+  return rowItems.map(item => {
+    if (Array.isArray(item)) return item.map(c => String(c ?? ''));
+    if (item && Array.isArray(item.cells)) return item.cells.map(c => String(c ?? ''));
+    return [];
+  });
+};
+
+export async function saveSeoConfigToFirestore(
+  seoTeamMemberIds: string[],
+  template?: SeoExcelSheetTemplate
+): Promise<void> {
+  try {
+    const configRef = doc(db, SEO_CONFIG_COLLECTION, 'default');
+    const cleanTemplate = template
+      ? {
+          id: template.id || 'seo-template-default',
+          title: template.title || 'شيت التقرير اليومي لتيم السيو',
+          fileName: template.fileName || '',
+          columns: Array.isArray(template.columns) ? template.columns : [],
+          sampleRowItems: encodeRowsForFirestore(template.sampleRows),
+          memberSheetLinks: template.memberSheetLinks || {},
+          updatedAt: template.updatedAt || new Date().toISOString(),
+          updatedBy: template.updatedBy || ''
+        }
+      : undefined;
+
+    const payload: Record<string, any> = {
+      id: 'default',
+      seoTeamMemberIds: Array.isArray(seoTeamMemberIds) ? seoTeamMemberIds : [],
+      updatedAt: new Date().toISOString()
+    };
+    if (cleanTemplate) payload.template = cleanTemplate;
+
+    await setDoc(configRef, payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${SEO_CONFIG_COLLECTION}/default`);
+  }
+}
+
+export function onSeoConfigSnapshot(
+  onUpdate: (config: { seoTeamMemberIds?: string[]; template?: SeoExcelSheetTemplate }) => void
+) {
+  try {
+    const configRef = doc(db, SEO_CONFIG_COLLECTION, 'default');
+    return onSnapshot(
+      configRef,
+      docSnap => {
+        if (!docSnap.exists()) return;
+        const data = docSnap.data() as any;
+        const tpl = data.template
+          ? ({
+              id: data.template.id || 'seo-template-default',
+              title: data.template.title || 'شيت التقرير اليومي لتيم السيو',
+              fileName: data.template.fileName || undefined,
+              columns: Array.isArray(data.template.columns) ? data.template.columns : [],
+              sampleRows: decodeRowsFromFirestore(data.template.sampleRowItems || data.template.sampleRows),
+              memberSheetLinks: data.template.memberSheetLinks || undefined,
+              updatedAt: data.template.updatedAt || data.updatedAt || new Date().toISOString(),
+              updatedBy: data.template.updatedBy || undefined
+            } as SeoExcelSheetTemplate)
+          : undefined;
+        onUpdate({
+          seoTeamMemberIds: Array.isArray(data.seoTeamMemberIds) ? data.seoTeamMemberIds : undefined,
+          template: tpl
+        });
+      },
+      err => handleFirestoreError(err, OperationType.GET, `${SEO_CONFIG_COLLECTION}/default`)
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+export async function saveSeoDailyReportToFirestore(entry: SeoDailySheetEntry): Promise<void> {
+  if (!entry || !entry.id) return;
+  try {
+    const reportRef = doc(db, SEO_DAILY_REPORTS_COLLECTION, entry.id);
+    const payload: Record<string, any> = {
+      id: entry.id,
+      date: entry.date,
+      employeeId: entry.employeeId,
+      employeeName: entry.employeeName,
+      employeeAvatar: entry.employeeAvatar || '',
+      columns: Array.isArray(entry.columns) ? entry.columns : [],
+      rowItems: encodeRowsForFirestore(entry.rows),
+      fileName: entry.fileName || '',
+      notes: entry.notes || '',
+      adminComment: entry.adminComment || '',
+      status: entry.status || 'draft',
+      submittedAt: entry.submittedAt || '',
+      reviewedBy: entry.reviewedBy || '',
+      reviewedAt: entry.reviewedAt || '',
+      updatedAt: entry.updatedAt || new Date().toISOString()
+    };
+    await setDoc(reportRef, payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${SEO_DAILY_REPORTS_COLLECTION}/${entry.id}`);
+  }
+}
+
+export function onSeoDailyReportsSnapshot(onUpdate: (entries: SeoDailySheetEntry[]) => void) {
+  try {
+    const q = query(collection(db, SEO_DAILY_REPORTS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    return onSnapshot(
+      q,
+      snapshot => {
+        const list: SeoDailySheetEntry[] = [];
+        snapshot.forEach(docSnap => {
+          const d = docSnap.data() as any;
+          list.push({
+            id: d.id || docSnap.id,
+            date: d.date || '',
+            employeeId: d.employeeId || '',
+            employeeName: d.employeeName || '',
+            employeeAvatar: d.employeeAvatar || undefined,
+            columns: Array.isArray(d.columns) ? d.columns : [],
+            rows: decodeRowsFromFirestore(d.rowItems || d.rows),
+            fileName: d.fileName || undefined,
+            notes: d.notes || undefined,
+            adminComment: d.adminComment || undefined,
+            status: d.status || 'draft',
+            submittedAt: d.submittedAt || undefined,
+            reviewedBy: d.reviewedBy || undefined,
+            reviewedAt: d.reviewedAt || undefined,
+            updatedAt: d.updatedAt || new Date().toISOString()
+          });
+        });
+        onUpdate(list);
+      },
+      err => handleFirestoreError(err, OperationType.LIST, SEO_DAILY_REPORTS_COLLECTION)
+    );
+  } catch {
+    return () => {};
+  }
+}
+
 
 
 

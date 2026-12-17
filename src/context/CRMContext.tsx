@@ -50,7 +50,9 @@ import {
   MonthlyPerformanceReview,
   DelayReviewStatus,
   ViolationReviewStatus,
-  CallLog
+  CallLog,
+  SeoExcelSheetTemplate,
+  SeoDailySheetEntry
 } from '../types/crm';
 import {
   CURRENT_USER,
@@ -122,13 +124,26 @@ import {
   deleteLeadFromFirestore,
   onLeadsSnapshot,
   onDeletedLeadsSnapshot,
-  seedInitialLeadsIfEmpty
+  seedInitialLeadsIfEmpty,
+  saveSeoConfigToFirestore,
+  onSeoConfigSnapshot,
+  saveSeoDailyReportToFirestore,
+  onSeoDailyReportsSnapshot
 } from '../firebase';
 import { filterVisibleLeadsForUser, mergeLeadsListIntegrity } from '../utils/salesLeadVisibility';
 import { resolveActiveTab, normalizeTabName } from '../utils/navigationState';
 import { GOLDEN_TASK_YOMNA_DESC, GOLDEN_TASK_AYA_DESC } from '../utils/taskDescriptionUtils';
 import { triggerUniversalNotification } from '../utils/notificationSystem';
 import { getSystemDateString } from '../utils/timeUtils';
+import {
+  generateUniqueEmployeeCode,
+  deduplicateTeamEmployeeCodes,
+  isTaskAssignedToUserStrict,
+  resolveMemberPrimaryCanonicalId,
+  CANONICAL_CODE_OWNERS,
+  HARDCODED_TEAM_ALIASES
+} from '../utils/userIdentity';
+import { createDefaultSeoExcelTemplate, isUserInSeoTeam } from '../utils/seoExcelUtils';
 
 interface DeadlineStatus {
   label: string;
@@ -268,6 +283,16 @@ interface CRMContextType {
   updateReport: (id: string, updates: Partial<ReportItem>) => void;
   deleteReport: (id: string) => void;
   deleteReports: (ids: string[]) => void;
+
+  // SEO Team Daily Excel Reports
+  seoTeamMemberIds: string[];
+  seoExcelTemplate: SeoExcelSheetTemplate;
+  seoDailyEntries: SeoDailySheetEntry[];
+  isCurrentUserInSeoTeam: boolean;
+  updateSeoTeamMembers: (memberIds: string[]) => void;
+  saveSeoExcelTemplate: (template: SeoExcelSheetTemplate) => void;
+  saveSeoDailyEntry: (entry: SeoDailySheetEntry) => void;
+  reviewSeoDailyEntry: (entryId: string, status: 'submitted' | 'reviewed', adminComment?: string) => void;
 
   // Activities & Notifications
   activities: ActivityItem[];
@@ -648,7 +673,7 @@ export const sanitizeTeamList = (list: any[]): TeamMember[] => {
     }
     sanitized.push(m);
   }
-  return sanitized;
+  return deduplicateTeamEmployeeCodes(sanitized);
 };
 
 export const ensureValidBrandConfig = (b: any): BrandConfig => {
@@ -719,90 +744,33 @@ export const getCanonicalUserId = (val?: string | null): string => {
 };
 
 export const isTaskAssignedToUser = (task: Task, user: TeamMember): boolean => {
-  if (!user || !task) return false;
-  const aid = (task.assignedToId || '').trim().toLowerCase();
-  
-  // Support tasks assigned to all accounts / all team members
-  if (
-    aid === 'all' ||
-    aid === 'team' ||
-    aid === 'all_members' ||
-    aid === 'all_accounts' ||
-    aid === 'everyone' ||
-    aid === 'الجميع' ||
-    aid === 'فريق العمل'
-  ) {
-    return true;
-  }
-
-  // Strict Account Isolation Guard: Mariam and Roaa (Rawaa) must NEVER cross-match under any circumstances
-  const isMariamUser = user.id === 'user-mariam' || (user.username && user.username.toLowerCase() === 'mariam') || user.employeeCode === 'SM-106';
-  const isRoaaUser = user.id === 'user-roaa' || (user.username && (user.username.toLowerCase() === 'roaa_hetemy' || user.username.toLowerCase() === 'roaa')) || user.employeeCode === 'SM-109';
-
-  const isMariamTask = aid === 'user-mariam' || aid === 'mariam' || aid === 'مريم' || aid === 'sm-106' || aid === 'user-1793097751331' || aid === 'user-1793016396281';
-  const isRoaaTask = aid === 'user-roaa' || aid === 'roaa' || aid === 'roaa_hetemy' || aid === 'رواء' || aid === 'رؤى' || aid === 'sm-109' || aid === 'user-1793016462810';
-
-  if (isMariamUser && isRoaaTask) return false;
-  if (isRoaaUser && isMariamTask) return false;
-  if (isMariamUser && isMariamTask) return true;
-  if (isRoaaUser && isRoaaTask) return true;
-
-  // 1. Direct ID match (highest priority, strictly isolated)
-  if (user.id && aid === user.id.toLowerCase()) return true;
-
-  // 2. Canonical mapping comparison
-  const taskCanon = getCanonicalUserId(task.assignedToId);
-  const userCanonId = getCanonicalUserId(user.id);
-  const userCanonUsername = getCanonicalUserId(user.username);
-  const userCanonCode = getCanonicalUserId(user.employeeCode);
-
-  if (
-    taskCanon &&
-    (taskCanon === userCanonId ||
-      taskCanon === userCanonUsername ||
-      taskCanon === userCanonCode)
-  ) {
-    return true;
-  }
-
-  // 3. Fallback direct exact check (strictly exact, never loose substring)
-  if (user.username && aid === user.username.trim().toLowerCase()) return true;
-  if (user.employeeCode && aid === user.employeeCode.trim().toLowerCase()) return true;
-  if (user.name && aid === user.name.trim().toLowerCase()) return true;
-
-  // 4. Exact normalized Arabic check (must be exact match, NEVER substring includes between different users!)
-  const normAid = aid.replace(/[إأآا]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
-  const normUserName = (user.name || '').toLowerCase().replace(/[إأآا]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
-  if (normAid && normUserName && normAid === normUserName) {
-    return true;
-  }
-
-  return false;
+  return isTaskAssignedToUserStrict(task, user);
 };
 
 export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boolean => {
   if (!user || !task) return false;
-  const userCanon =
-    getCanonicalUserId(user.id) ||
-    getCanonicalUserId(user.name) ||
-    getCanonicalUserId(user.username) ||
-    getCanonicalUserId(user.employeeCode);
+  const userCanon = resolveMemberPrimaryCanonicalId(user);
+  const hasKnownAliases = Boolean(userCanon && HARDCODED_TEAM_ALIASES[userCanon]);
 
   const uid = (user.id || '').trim().toLowerCase();
   const uname = (user.username || '').trim().toLowerCase();
   const name = (user.name || '').trim().toLowerCase();
   const firstName = name.split(' ')[0] || '';
-  const code = (user.employeeCode || '').trim().toLowerCase();
+  const rawCode = (user.employeeCode || '').trim();
+  const code = rawCode.toLowerCase();
+  const codeOwner = CANONICAL_CODE_OWNERS[rawCode.toUpperCase()];
+  const isCodeOwnedByUser = Boolean(code && (!codeOwner || codeOwner === userCanon));
 
   // 1. Explicit mentionedUserIds
   if (Array.isArray(task.mentionedUserIds)) {
     for (const mId of task.mentionedUserIds) {
       const cleanMid = (mId || '').trim().toLowerCase();
-      if (userCanon && getCanonicalUserId(cleanMid) === userCanon) return true;
+      if (!cleanMid) continue;
+      if (hasKnownAliases && getCanonicalUserId(cleanMid) === userCanon) return true;
       if (
         cleanMid === uid ||
         cleanMid === uname ||
-        cleanMid === code ||
+        (isCodeOwnedByUser && cleanMid === code) ||
         (name && cleanMid === name) ||
         (firstName && firstName.length >= 3 && cleanMid === firstName)
       ) {
@@ -817,11 +785,12 @@ export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boo
       if (Array.isArray(c.mentionedUserIds)) {
         for (const mId of c.mentionedUserIds) {
           const cleanMid = (mId || '').trim().toLowerCase();
-          if (userCanon && getCanonicalUserId(cleanMid) === userCanon) return true;
+          if (!cleanMid) continue;
+          if (hasKnownAliases && getCanonicalUserId(cleanMid) === userCanon) return true;
           if (
             cleanMid === uid ||
             cleanMid === uname ||
-            cleanMid === code ||
+            (isCodeOwnedByUser && cleanMid === code) ||
             (name && cleanMid === name) ||
             (firstName && firstName.length >= 3 && cleanMid === firstName)
           ) {
@@ -830,7 +799,7 @@ export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boo
         }
       }
       const cContent = (c.content || '').toLowerCase();
-      if (userCanon && TEAM_ALIASES[userCanon]) {
+      if (hasKnownAliases && TEAM_ALIASES[userCanon]) {
         for (const alias of TEAM_ALIASES[userCanon]) {
           const cleanAlias = alias.toLowerCase();
           if (
@@ -845,7 +814,7 @@ export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boo
         (uname && (cContent.includes(`@${uname}`) || cContent.includes(`@${uname.replace(/_/g, ' ')}`))) ||
         (name && (cContent.includes(`@${name}`) || cContent.includes(`@${name.replace(/\s+/g, '_')}`))) ||
         (firstName && firstName.length >= 3 && cContent.includes(`@${firstName}`)) ||
-        (code && cContent.includes(`@${code}`)) ||
+        (isCodeOwnedByUser && code && cContent.includes(`@${code}`)) ||
         (uid && cContent.includes(`@${uid}`))
       ) {
         return true;
@@ -855,7 +824,7 @@ export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boo
 
   // 3. Scan title and description for explicit @ mentions
   const text = `${task.title || ''} ${task.description || ''}`.toLowerCase();
-  if (userCanon && TEAM_ALIASES[userCanon]) {
+  if (hasKnownAliases && TEAM_ALIASES[userCanon]) {
     for (const alias of TEAM_ALIASES[userCanon]) {
       const cleanAlias = alias.toLowerCase();
       if (
@@ -870,7 +839,7 @@ export const isUserMentionedInTask = (task: Task, user?: TeamMember | null): boo
   if (uname && (text.includes(`@${uname}`) || text.includes(`@${uname.replace(/_/g, ' ')}`))) return true;
   if (name && (text.includes(`@${name}`) || text.includes(`@${name.replace(/\s+/g, '_')}`))) return true;
   if (firstName && firstName.length >= 3 && text.includes(`@${firstName}`)) return true;
-  if (code && text.includes(`@${code}`)) return true;
+  if (isCodeOwnedByUser && code && text.includes(`@${code}`)) return true;
 
   // Arabic variations for Eman / Amira / Aya etc. with @
   const normText = text.replace(/[إأآا]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
@@ -899,6 +868,7 @@ export const matchUserCredentials = (
   const memberCode = (member.employeeCode || '').trim().toLowerCase();
   const memberFirstName = memberName.split(' ')[0] || '';
   const memberUserPrefix = memberUsername.split('.')[0] || '';
+  const primaryCanon = resolveMemberPrimaryCanonicalId(member);
 
   // Arabic normalization helper
   const normalizeAr = (s: string) => s.replace(/[إأآا]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
@@ -909,41 +879,47 @@ export const matchUserCredentials = (
   // Match Eman specifically (Arabic / English)
   const isEmanUser =
     (cleanUser === 'eman' || normInput === 'ايمان' || normInput === 'ايمن') &&
-    (memberUsername === 'eman' || memberCode === 'sm-104' || normName === 'ايمان' || normName === 'ايمان اشرف');
+    primaryCanon === 'user-eman';
 
   // Match Amira specifically (Amira, Amira2, SM-110, Arabic أميرة)
   const isAmiraUser =
     (cleanUser === 'amira' || cleanUser === 'amira2' || cleanUser === 'sm-110' || normInput === 'اميرة' || normInput === 'اميره') &&
-    (memberUsername === 'amira' || memberUsername === 'amira2' || memberCode === 'sm-110' || normName === 'اميرة' || normName === 'أميرة');
+    primaryCanon === 'user-amira';
 
   // Match Islam specifically (Islam, SM-108, SM-111, Arabic إسلام / اسلام)
   const isIslamUser =
     (cleanUser === 'islam' || cleanUser === 'sm-108' || cleanUser === 'sm-111' || normInput === 'اسلام' || normInput === 'إسلام') &&
-    (memberUsername === 'islam' || memberCode === 'sm-108' || memberCode === 'sm-111' || normName === 'اسلام' || normName === 'إسلام');
+    primaryCanon === 'user-islam';
 
   // Match Mariam specifically (Mariam, SM-106, Arabic مريم)
   const isMariamUser =
     (cleanUser === 'mariam' || cleanUser === 'sm-106' || normInput === 'مريم') &&
-    (memberUsername === 'mariam' || memberCode === 'sm-106' || normName === 'مريم' || member.id === 'user-mariam' || member.id === 'user-1793097751331');
+    primaryCanon === 'user-mariam';
 
   // Match Roaa specifically (roaa_hetemy, SM-109, Arabic رواء / رؤى)
   const isRoaaUser =
     (cleanUser === 'roaa' || cleanUser === 'roaa_hetemy' || cleanUser === 'sm-109' || normInput === 'رواء' || normInput === 'رؤى') &&
-    (memberUsername === 'roaa_hetemy' || memberCode === 'sm-109' || member.id === 'user-roaa' || normName === 'رواء' || normName === 'رؤى');
+    primaryCanon === 'user-roaa';
 
   // Strictly prevent cross-matching between Mariam and Roaa / Rawaa
   const isInputMariam = cleanUser === 'mariam' || cleanUser === 'sm-106' || normInput === 'مريم';
   const isInputRoaa = cleanUser === 'roaa' || cleanUser === 'roaa_hetemy' || cleanUser === 'sm-109' || normInput === 'رواء' || normInput === 'رؤى';
 
-  if (isInputMariam && member.id !== 'user-mariam' && memberUsername !== 'mariam') return false;
-  if (isInputRoaa && member.id !== 'user-roaa' && memberUsername !== 'roaa_hetemy') return false;
+  if (isInputMariam && primaryCanon !== 'user-mariam') return false;
+  if (isInputRoaa && primaryCanon !== 'user-roaa') return false;
+
+  // Prevent colliding canonical employeeCode from matching a different user
+  const reservedCodeOwner = CANONICAL_CODE_OWNERS[cleanUser.toUpperCase()];
+  const codeMatchesAndValid =
+    Boolean(memberCode && memberCode === cleanUser) &&
+    (!reservedCodeOwner || reservedCodeOwner === primaryCanon);
 
   // Strictly exact user match - NEVER use loose substring normName.includes(normInput) which confuses Islam with Mariam!
   const isUserMatch =
     memberUsername === cleanUser ||
     memberEmail === cleanUser ||
     memberName === cleanUser ||
-    memberCode === cleanUser ||
+    codeMatchesAndValid ||
     memberFirstName === cleanUser ||
     memberUserPrefix === cleanUser ||
     normName === normInput ||
@@ -1005,10 +981,46 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}user`, JSON.stringify(validUser));
   };
 
+  const [seoTeamMemberIds, setSeoTeamMemberIds] = useState<string[]>(() => {
+    try {
+      const saved = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return ['user-eman', 'user-yomna', 'user-1797259121122'];
+  });
+  const seoTeamMemberIdsRef = useRef<string[]>(seoTeamMemberIds);
+  seoTeamMemberIdsRef.current = seoTeamMemberIds;
+
+  const [seoExcelTemplate, setSeoExcelTemplate] = useState<SeoExcelSheetTemplate>(() => {
+    try {
+      const saved = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}seo_template`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && Array.isArray(parsed.columns) && parsed.columns.length > 0) return parsed;
+      }
+    } catch {}
+    return createDefaultSeoExcelTemplate();
+  });
+
+  const [seoDailyEntries, setSeoDailyEntries] = useState<SeoDailySheetEntry[]>(() => {
+    try {
+      const saved = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
   const [activeTab, setActiveTabState] = useState<string>(() => {
     try {
       const isUserAdmin = currentUser ? (currentUser.accessLevel === 'admin' || currentUser.accessLevel === 'manager' || currentUser.id === 'user-1') : false;
       const isSales = currentUser ? (isUserAdmin || currentUser.department?.includes('مبيعات') || currentUser.department?.includes('Sales') || currentUser.role?.includes('مبيعات') || currentUser.role?.includes('Sales') || currentUser.name?.toLowerCase().includes('maibel') || currentUser.username?.toLowerCase().includes('maibel')) : false;
+      const isSeoUser = currentUser ? (isUserAdmin || isUserInSeoTeam(currentUser, seoTeamMemberIds)) : false;
 
       const allowedEmployeeTabs = [
         'tasks',
@@ -1022,7 +1034,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'company_rules',
         'delays',
         'payroll',
-        ...(isSales ? ['leads'] : [])
+        ...(isSales ? ['leads'] : []),
+        ...(isSeoUser ? ['seo_daily_report'] : [])
       ];
 
       const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -1073,6 +1086,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const isUserAdmin = currentUser.accessLevel === 'admin' || currentUser.accessLevel === 'manager' || currentUser.id === 'user-1';
         const isSales = isUserAdmin || currentUser.department?.includes('مبيعات') || currentUser.department?.includes('Sales') || currentUser.role?.includes('مبيعات') || currentUser.role?.includes('Sales') || currentUser.name?.toLowerCase().includes('maibel') || currentUser.username?.toLowerCase().includes('maibel');
+        const isSeoUser = isUserAdmin || isUserInSeoTeam(currentUser, seoTeamMemberIdsRef.current);
         const allowedEmployeeTabs = [
           'tasks',
           'renewals',
@@ -1085,7 +1099,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'company_rules',
           'delays',
           'payroll',
-          ...(isSales ? ['leads'] : [])
+          ...(isSales ? ['leads'] : []),
+          ...(isSeoUser ? ['seo_daily_report'] : [])
         ];
 
         const target = resolveActiveTab({
@@ -1138,6 +1153,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const isUserAdmin = validUser.accessLevel === 'admin' || validUser.accessLevel === 'manager' || validUser.id === 'user-1';
     const isSales = isUserAdmin || validUser.department?.includes('مبيعات') || validUser.department?.includes('Sales') || validUser.role?.includes('مبيعات') || validUser.role?.includes('Sales') || validUser.name?.toLowerCase().includes('maibel') || validUser.username?.toLowerCase().includes('maibel');
+    const isSeoUser = isUserAdmin || isUserInSeoTeam(validUser, seoTeamMemberIdsRef.current);
     const allowedEmployeeTabs = [
       'tasks',
       'renewals',
@@ -1150,7 +1166,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'company_rules',
       'delays',
       'payroll',
-      ...(isSales ? ['leads'] : [])
+      ...(isSales ? ['leads'] : []),
+      ...(isSeoUser ? ['seo_daily_report'] : [])
     ];
 
     const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -4988,15 +5005,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Team Actions
   const addTeamMember = (memberData: Omit<TeamMember, 'id' | 'joinedDate'>) => {
+    const uniqueCode = generateUniqueEmployeeCode(team, memberData.employeeCode);
     const newMember: TeamMember = {
       ...memberData,
       id: 'user-' + Date.now(),
+      employeeCode: uniqueCode,
       isAccountActive: memberData.isAccountActive !== undefined ? memberData.isAccountActive : true,
       salaryCurrency: memberData.salaryCurrency || brandConfig.systemCurrency || 'ج.م',
       joinedDate: new Date().toISOString().split('T')[0]
     };
     setTeam(prev => {
-      const updated = [...prev, newMember];
+      const updated = deduplicateTeamEmployeeCodes([...prev, newMember]);
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}team`, JSON.stringify(updated));
       return updated;
     });
@@ -5960,6 +5979,117 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logActivity('task', 'حذف تقارير متعددة', `تم حذف ${ids.length} تقرير`);
   };
 
+  useEffect(() => {
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`, JSON.stringify(seoTeamMemberIds));
+  }, [seoTeamMemberIds]);
+
+  useEffect(() => {
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_template`, JSON.stringify(seoExcelTemplate));
+  }, [seoExcelTemplate]);
+
+  useEffect(() => {
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(seoDailyEntries));
+  }, [seoDailyEntries]);
+
+  const updateSeoTeamMembers = (memberIds: string[]) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    const cleanIds = Array.from(new Set(memberIds.filter(Boolean)));
+    setSeoTeamMemberIds(cleanIds);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`, JSON.stringify(cleanIds));
+
+    fetch('/api/seo-reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seoTeamMemberIds: cleanIds })
+    }).catch(() => {});
+
+    saveSeoConfigToFirestore(cleanIds, seoExcelTemplate);
+    logActivity('team', 'تحديث أعضاء تيم السيو للتقرير اليومي', `تم اختيار ${cleanIds.length} موظف لتيم السيو`);
+  };
+
+  const saveSeoExcelTemplate = (template: SeoExcelSheetTemplate) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    const freshTemplate: SeoExcelSheetTemplate = {
+      ...template,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.name || template.updatedBy || 'الإدارة'
+    };
+    setSeoExcelTemplate(freshTemplate);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_template`, JSON.stringify(freshTemplate));
+
+    fetch('/api/seo-reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seoExcelTemplate: freshTemplate })
+    }).catch(() => {});
+
+    saveSeoConfigToFirestore(seoTeamMemberIdsRef.current, freshTemplate);
+    logActivity('task', 'تحديث شيت الإكسيل اليومي لتيم السيو', `تم تحديث نموذج الشيت: ${freshTemplate.title}`);
+  };
+
+  const saveSeoDailyEntry = (entry: SeoDailySheetEntry) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    const freshEntry: SeoDailySheetEntry = {
+      ...entry,
+      id: entry.id || `${entry.date}__${entry.employeeId}`,
+      updatedAt: new Date().toISOString(),
+      submittedAt: entry.status === 'submitted' ? (entry.submittedAt || new Date().toISOString()) : entry.submittedAt
+    };
+
+    setSeoDailyEntries(prev => {
+      const idx = prev.findIndex(e => e.id === freshEntry.id || (e.date === freshEntry.date && e.employeeId === freshEntry.employeeId));
+      const next = idx >= 0
+        ? prev.map((item, i) => (i === idx ? freshEntry : item))
+        : [freshEntry, ...prev];
+      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(next));
+      return next;
+    });
+
+    fetch('/api/seo-reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entry: freshEntry })
+    }).catch(() => {});
+
+    saveSeoDailyReportToFirestore(freshEntry);
+    logActivity(
+      'task',
+      freshEntry.status === 'submitted' ? 'تسليم التقرير اليومي لتيم السيو 📊' : 'حفظ مسودة تقرير السيو اليومي',
+      `${freshEntry.employeeName} — ${freshEntry.date} (${freshEntry.rows.length} صف)`
+    );
+  };
+
+  const reviewSeoDailyEntry = (entryId: string, status: 'submitted' | 'reviewed', adminComment?: string) => {
+    lastLocalMutationTimeRef.current = Date.now();
+    let updatedEntry: SeoDailySheetEntry | null = null;
+    setSeoDailyEntries(prev => {
+      const next = prev.map(e => {
+        if (e.id !== entryId) return e;
+        const fresh: SeoDailySheetEntry = {
+          ...e,
+          status,
+          adminComment: adminComment !== undefined ? adminComment : e.adminComment,
+          reviewedAt: status === 'reviewed' ? new Date().toISOString() : e.reviewedAt,
+          reviewedBy: status === 'reviewed' ? (currentUser?.name || 'الإدارة') : e.reviewedBy,
+          updatedAt: new Date().toISOString()
+        };
+        updatedEntry = fresh;
+        return fresh;
+      });
+      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(next));
+      return next;
+    });
+
+    if (updatedEntry) {
+      fetch('/api/seo-reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entry: updatedEntry })
+      }).catch(() => {});
+      saveSeoDailyReportToFirestore(updatedEntry);
+    }
+  };
+
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [isBrandModalOpen, setIsBrandModalOpen] = useState(false);
   const [isAdminPinModalOpen, setIsAdminPinModalOpen] = useState(false);
@@ -6025,6 +6155,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let unsubscribeMeetings: (() => void) | null = null;
     let unsubscribeLeads: (() => void) | null = null;
     let unsubscribeDeletedLeads: (() => void) | null = null;
+    let unsubscribeSeoConfig: (() => void) | null = null;
+    let unsubscribeSeoReports: (() => void) | null = null;
 
     try {
       // One-time sentinel-guarded empty-collection seeding checks (uses limit(1) reads)
@@ -6135,6 +6267,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       });
+
+      unsubscribeSeoConfig = onSeoConfigSnapshot(remoteConfig => {
+        if (!remoteConfig) return;
+        if (Date.now() - lastLocalMutationTimeRef.current < 2000) return;
+        if (Array.isArray(remoteConfig.seoTeamMemberIds)) {
+          setSeoTeamMemberIds(remoteConfig.seoTeamMemberIds);
+          safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`, JSON.stringify(remoteConfig.seoTeamMemberIds));
+        }
+        if (remoteConfig.template && Array.isArray(remoteConfig.template.columns)) {
+          setSeoExcelTemplate(remoteConfig.template);
+          safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_template`, JSON.stringify(remoteConfig.template));
+        }
+      });
+
+      unsubscribeSeoReports = onSeoDailyReportsSnapshot(remoteReports => {
+        if (!Array.isArray(remoteReports) || remoteReports.length === 0) return;
+        if (Date.now() - lastLocalMutationTimeRef.current < 2000) return;
+        setSeoDailyEntries(prev => {
+          const map = new Map<string, SeoDailySheetEntry>(prev.map(e => [e.id, e]));
+          remoteReports.forEach(r => map.set(r.id, { ...(map.get(r.id) || {}), ...r }));
+          const merged = Array.from(map.values());
+          safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(merged));
+          return merged;
+        });
+      });
     } catch (err) {
       console.warn('[Firebase] Snapshot registration notice:', err);
     }
@@ -6148,6 +6305,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (unsubscribeMeetings) unsubscribeMeetings();
       if (unsubscribeLeads) unsubscribeLeads();
       if (unsubscribeDeletedLeads) unsubscribeDeletedLeads();
+      if (unsubscribeSeoConfig) unsubscribeSeoConfig();
+      if (unsubscribeSeoReports) unsubscribeSeoReports();
     };
   }, [isAuthenticated]);
 
@@ -6427,6 +6586,35 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
           }
+
+          if (payload.type === 'SEO_REPORT_MUTATION' || payload.type === 'FULL_SYNC') {
+            if (Array.isArray(payload.seoTeamMemberIds)) {
+              setSeoTeamMemberIds(payload.seoTeamMemberIds);
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`, JSON.stringify(payload.seoTeamMemberIds));
+            }
+            if (payload.seoExcelTemplate && Array.isArray(payload.seoExcelTemplate.columns)) {
+              setSeoExcelTemplate(payload.seoExcelTemplate);
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_template`, JSON.stringify(payload.seoExcelTemplate));
+            }
+            if (Array.isArray(payload.seoDailyEntries)) {
+              setSeoDailyEntries(prev => {
+                const map = new Map<string, SeoDailySheetEntry>(prev.map(e => [e.id, e]));
+                payload.seoDailyEntries.forEach((e: SeoDailySheetEntry) => map.set(e.id, { ...(map.get(e.id) || {}), ...e }));
+                const merged = Array.from(map.values());
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(merged));
+                return merged;
+              });
+            } else if (payload.entry) {
+              const incoming = payload.entry as SeoDailySheetEntry;
+              setSeoDailyEntries(prev => {
+                const map = new Map<string, SeoDailySheetEntry>(prev.map(e => [e.id, e]));
+                map.set(incoming.id, { ...(map.get(incoming.id) || {}), ...incoming });
+                const merged = Array.from(map.values());
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(merged));
+                return merged;
+              });
+            }
+          }
         } catch {}
       };
     } catch {}
@@ -6568,6 +6756,23 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setMarketingBoards(sanitizedBoards);
             safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}marketing_boards`, JSON.stringify(sanitizedBoards));
           }
+          if (Array.isArray(serverData.seoTeamMemberIds)) {
+            setSeoTeamMemberIds(serverData.seoTeamMemberIds);
+            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_team_ids`, JSON.stringify(serverData.seoTeamMemberIds));
+          }
+          if (serverData.seoExcelTemplate && Array.isArray(serverData.seoExcelTemplate.columns)) {
+            setSeoExcelTemplate(serverData.seoExcelTemplate);
+            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_template`, JSON.stringify(serverData.seoExcelTemplate));
+          }
+          if (Array.isArray(serverData.seoDailyEntries)) {
+            setSeoDailyEntries(prev => {
+              const map = new Map<string, SeoDailySheetEntry>(prev.map(e => [e.id, e]));
+              serverData.seoDailyEntries.forEach((e: SeoDailySheetEntry) => map.set(e.id, { ...(map.get(e.id) || {}), ...e }));
+              const merged = Array.from(map.values());
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}seo_daily_entries`, JSON.stringify(merged));
+              return merged;
+            });
+          }
           isInitialDataLoadedRef.current = true;
         }
       } catch (err) {
@@ -6615,13 +6820,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             marketingBoards,
             attendanceRecords,
             deletedMarketingCardIds,
-            deletedMarketingListIds
+            deletedMarketingListIds,
+            seoTeamMemberIds,
+            seoExcelTemplate,
+            seoDailyEntries
           })
         });
       } catch (e) {}
     }, 800);
     return () => clearTimeout(timer);
-  }, [tasks, deletedTasks, team, emails, leads, deletedLeadIds, deals, meetings, brandConfig, reports, activities, notifications, clientRenewals, marketingBoards, attendanceRecords, deletedMarketingCardIds, deletedMarketingListIds, currentUser]);
+  }, [tasks, deletedTasks, team, emails, leads, deletedLeadIds, deals, meetings, brandConfig, reports, activities, notifications, clientRenewals, marketingBoards, attendanceRecords, deletedMarketingCardIds, deletedMarketingListIds, seoTeamMemberIds, seoExcelTemplate, seoDailyEntries, currentUser]);
 
   // Real-time polling & window focus listener to guarantee fresh tasks across all devices
   useEffect(() => {
@@ -6750,6 +6958,28 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 return mergedLeads;
               }
               return prev;
+            });
+          }
+        }
+
+        const seoRes = await fetch('/api/seo-reports?_t=' + Date.now(), {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+        });
+        if (seoRes.ok) {
+          const seoData = await seoRes.json();
+          if (seoData && Array.isArray(seoData.seoTeamMemberIds)) {
+            setSeoTeamMemberIds(prev => (JSON.stringify(prev) !== JSON.stringify(seoData.seoTeamMemberIds) ? seoData.seoTeamMemberIds : prev));
+          }
+          if (seoData?.seoExcelTemplate && Array.isArray(seoData.seoExcelTemplate.columns)) {
+            setSeoExcelTemplate(prev => (JSON.stringify(prev) !== JSON.stringify(seoData.seoExcelTemplate) ? seoData.seoExcelTemplate : prev));
+          }
+          if (seoData && Array.isArray(seoData.seoDailyEntries)) {
+            setSeoDailyEntries(prev => {
+              const map = new Map<string, SeoDailySheetEntry>(prev.map(e => [e.id, e]));
+              seoData.seoDailyEntries.forEach((e: SeoDailySheetEntry) => map.set(e.id, { ...(map.get(e.id) || {}), ...e }));
+              const merged = Array.from(map.values());
+              return JSON.stringify(prev) !== JSON.stringify(merged) ? merged : prev;
             });
           }
         }
@@ -7188,6 +7418,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return filterTasksForAccountManager(taskList, user, clientRenewals);
   };
 
+  const isCurrentUserInSeoTeam = useMemo(
+    () => isUserInSeoTeam(currentUser, seoTeamMemberIds),
+    [currentUser, seoTeamMemberIds]
+  );
+
   return (
     <CRMContext.Provider
       value={{
@@ -7284,6 +7519,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateReport,
         deleteReport,
         deleteReports,
+        seoTeamMemberIds,
+        seoExcelTemplate,
+        seoDailyEntries,
+        isCurrentUserInSeoTeam,
+        updateSeoTeamMembers,
+        saveSeoExcelTemplate,
+        saveSeoDailyEntry,
+        reviewSeoDailyEntry,
         isManager,
         marketingBoards,
         activeMarketingBoardId,

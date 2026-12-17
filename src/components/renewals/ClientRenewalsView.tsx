@@ -61,7 +61,8 @@ import {
   MeetingLocationType,
   MeetingStatus,
   CallType,
-  CallOutcome
+  CallOutcome,
+  ClientServiceCategory
 } from '../../types/crm';
 import { ClientActivityTimelineModal } from '../clients/ClientActivityTimelineModal';
 import { generatePortalShareToken } from '../../utils/crmPowerFeatures';
@@ -70,6 +71,13 @@ import { ClientInvoiceModal } from './ClientInvoiceModal';
 import { exportClientsToExcel } from '../../utils/excelExport';
 import { AccountMonthlyTasksTracker } from './AccountMonthlyTasksTracker';
 import { formatExternalUrl, renderTextWithLinks } from '../../utils/urlUtils';
+import {
+  CLIENT_CATEGORY_LIST,
+  CLIENT_SERVICE_CATEGORIES,
+  getClientCategories,
+  clientMatchesCategoryFilter,
+  ClientCategoryFilterValue
+} from '../../utils/clientCategories';
 
 export const ClientRenewalsView: React.FC = () => {
   const {
@@ -133,6 +141,7 @@ export const ClientRenewalsView: React.FC = () => {
   };
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'due_soon' | 'active' | 'overdue' | 'renewed'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<ClientCategoryFilterValue>('all');
   const [employeeFilter, setEmployeeFilter] = useState<string>('all'); // تصفية العملاء حسب كل موظف
   const [editingFilePermsId, setEditingFilePermsId] = useState<string | null>(null); // إدارة صلاحيات كل ملف
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -427,6 +436,7 @@ export const ClientRenewalsView: React.FC = () => {
     websiteUrl: '',
     logoUrl: '',
     serviceName: 'استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)',
+    clientCategories: [],
     planCycle: 'سنوي',
     amount: 2500,
     currency: 'ج.م',
@@ -471,6 +481,10 @@ export const ClientRenewalsView: React.FC = () => {
         r.managedBy === employeeFilter ||
         team.find(m => m.id === employeeFilter)?.name === r.managedBy;
       if (!isAssigned) return false;
+    }
+
+    if (!clientMatchesCategoryFilter(r, categoryFilter)) {
+      return false;
     }
 
     if (searchQuery.trim()) {
@@ -546,6 +560,7 @@ export const ClientRenewalsView: React.FC = () => {
       websiteUrl: '',
       logoUrl: '',
       serviceName: 'استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)',
+      clientCategories: [],
       planCycle: 'سنوي',
       amount: 2500,
       currency: 'ج.م',
@@ -589,6 +604,7 @@ export const ClientRenewalsView: React.FC = () => {
       websiteUrl: '',
       logoUrl: '',
       serviceName: 'استضافة وسيرفرات سويفت (2 سيستم + 2 دومين)',
+      clientCategories: [],
       planCycle: 'سنوي',
       amount: 2500,
       currency: 'ج.م',
@@ -622,6 +638,7 @@ export const ClientRenewalsView: React.FC = () => {
       websiteUrl: ren.websiteUrl || '',
       logoUrl: ren.logoUrl || '',
       serviceName: ren.serviceName,
+      clientCategories: getClientCategories(ren),
       planCycle: ren.planCycle,
       amount: ren.amount,
       currency: ren.currency,
@@ -1293,6 +1310,46 @@ export const ClientRenewalsView: React.FC = () => {
               </div>
             </div>
 
+            {/* تصنيف العملاء: عملاء سيو / عملاء سوشال ميديا / عملاء مواقع */}
+            <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2 flex-wrap text-xs">
+              <span className="font-extrabold text-slate-700 flex items-center gap-1.5 shrink-0">
+                <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                <span>تصنيف العملاء:</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('all')}
+                className={`px-3 py-1.5 rounded-xl font-bold border transition-all cursor-pointer ${
+                  categoryFilter === 'all'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+              >
+                كل التصنيفات ({activeClientsPool.length})
+              </button>
+              {CLIENT_CATEGORY_LIST.map(cat => {
+                const count = activeClientsPool.filter(c => getClientCategories(c).includes(cat.id)).length;
+                const isActive = categoryFilter === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`px-3 py-1.5 rounded-xl font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                      isActive ? cat.pillActiveClass : cat.pillIdleClass
+                    }`}
+                  >
+                    <span>{cat.label}</span>
+                    <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full font-black ${
+                      isActive ? 'bg-white/25 text-white' : 'bg-white text-slate-800'
+                    }`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* شريط تصفية وتوزيع العملاء حسب كل موظف (للأدمن لعرض عملاء كل موظف والأعداد الفعلية) */}
             {isManager && (
               <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
@@ -1466,6 +1523,34 @@ export const ClientRenewalsView: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {/* Client Service Category Badges (عملاء سيو / سوشال ميديا / مواقع) */}
+                      {(() => {
+                        const cats = getClientCategories(client);
+                        return (
+                          <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                            {cats.length > 0 ? (
+                              cats.map(catId => {
+                                const cat = CLIENT_SERVICE_CATEGORIES[catId];
+                                return (
+                                  <span
+                                    key={catId}
+                                    className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-lg border ${cat.badgeClass}`}
+                                  >
+                                    <Tag className="w-2.5 h-2.5" />
+                                    <span>{cat.label}</span>
+                                  </span>
+                                );
+                              })
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg border bg-slate-100 text-slate-600 border-slate-200">
+                                <Tag className="w-2.5 h-2.5" />
+                                <span>غير مصنف</span>
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* 📗 GOOGLE SHEET BOX (طلب المستخدم: علامة + لإضافة أكثر من شيت لسهولة وصول التيم) */}
                       {(() => {
@@ -2030,6 +2115,46 @@ export const ClientRenewalsView: React.FC = () => {
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2.5" />
           </div>
         </div>
+
+        {/* تصنيف العملاء: عملاء سيو / عملاء سوشال ميديا / عملاء مواقع */}
+        <div className="w-full pt-2.5 border-t border-slate-100 flex items-center gap-2 flex-wrap text-xs">
+          <span className="font-extrabold text-slate-700 flex items-center gap-1.5 shrink-0">
+            <Tag className="w-3.5 h-3.5 text-emerald-600" />
+            <span>تصنيف العميل:</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('all')}
+            className={`px-3 py-1 rounded-xl font-bold border transition-all cursor-pointer ${
+              categoryFilter === 'all'
+                ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+            }`}
+          >
+            الكل ({activeClientsPool.length})
+          </button>
+          {CLIENT_CATEGORY_LIST.map(cat => {
+            const count = activeClientsPool.filter(c => getClientCategories(c).includes(cat.id)).length;
+            const isActive = categoryFilter === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`px-3 py-1 rounded-xl font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                  isActive ? cat.pillActiveClass : cat.pillIdleClass
+                }`}
+              >
+                <span>{cat.label}</span>
+                <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full font-black ${
+                  isActive ? 'bg-white/25 text-white' : 'bg-white text-slate-800'
+                }`}>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* RENEWALS TABLE */}
@@ -2122,6 +2247,19 @@ export const ClientRenewalsView: React.FC = () => {
                       {/* Service / Plan */}
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-slate-800 leading-snug">{ren.serviceName}</div>
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {getClientCategories(ren).map(catId => {
+                            const cat = CLIENT_SERVICE_CATEGORIES[catId];
+                            return (
+                              <span
+                                key={catId}
+                                className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded border ${cat.badgeClass}`}
+                              >
+                                <span>{cat.label}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
                         {ren.notes && (
                           <div className="text-[10px] text-slate-400 truncate max-w-xs mt-0.5">
                             {ren.notes}
@@ -2830,6 +2968,43 @@ export const ClientRenewalsView: React.FC = () => {
                 />
               </div>
 
+              {/* تصنيف العميل (سيو / سوشال ميديا / مواقع) */}
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                <label className="block font-bold text-slate-800 flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>تصنيف العميل (يمكن اختيار أكثر من تصنيف):</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {CLIENT_CATEGORY_LIST.map(cat => {
+                    const selected = (formData.clientCategories || []).includes(cat.id);
+                    return (
+                      <label
+                        key={cat.id}
+                        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold cursor-pointer transition-all whitespace-nowrap ${
+                          selected
+                            ? `${cat.badgeClass} shadow-2xs`
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => {
+                            const current = formData.clientCategories || [];
+                            const next = selected
+                              ? current.filter(id => id !== cat.id)
+                              : [...current, cat.id];
+                            setFormData({ ...formData, clientCategories: next });
+                          }}
+                          className="rounded text-emerald-600 cursor-pointer shrink-0"
+                        />
+                        <span className="truncate">{cat.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div>
                 <label className="block font-bold text-slate-700 mb-1">وصف المشروع وتفاصيل العمل: *</label>
                 <textarea
@@ -2841,7 +3016,7 @@ export const ClientRenewalsView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">تاريخ البدء: *</label>
                   <input

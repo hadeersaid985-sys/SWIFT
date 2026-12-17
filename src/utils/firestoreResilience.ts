@@ -63,6 +63,28 @@ export function isOfflineOrTransientFirestoreError(error: unknown): boolean {
 }
 
 /**
+ * Determines whether a Firestore error is caused by project quota exhaustion
+ * so callers can degrade gracefully to server/local sync without console error noise.
+ */
+export function isQuotaExceededFirestoreError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const message =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error).toLowerCase();
+
+  return (
+    code === 'resource-exhausted' ||
+    message.includes('quota limit exceeded') ||
+    message.includes('quota exceeded')
+  );
+}
+
+/**
  * Determines whether a Firestore error is a security-rule permission denial.
  */
 export function isPermissionDeniedError(error: unknown): boolean {

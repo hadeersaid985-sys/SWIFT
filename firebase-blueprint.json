@@ -85,6 +85,38 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "name", "company"]
+    },
+    "SeoConfig": {
+      "title": "SeoConfig",
+      "description": "SEO team member selection and daily Excel sheet template configuration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "seoTeamMemberIds": { "type": "array" },
+        "template": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "seoTeamMemberIds"]
+    },
+    "SeoDailyReport": {
+      "title": "SeoDailyReport",
+      "description": "Daily SEO Excel sheet report submitted by each selected SEO team member",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "columns": { "type": "array" },
+        "rowItems": { "type": "array" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" },
+        "adminComment": { "type": "string" },
+        "submittedAt": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "date", "employeeId", "employeeName", "status"]
     }
   },
   "firestore": {
@@ -115,6 +147,14 @@
     "/leads/{leadId}": {
       "schema": "Lead",
       "description": "Sales leads assigned to sales representatives or created by them"
+    },
+    "/seoConfig/{configId}": {
+      "schema": "SeoConfig",
+      "description": "Configuration for SEO team members and daily Excel sheet columns/template"
+    },
+    "/seoDailyReports/{reportId}": {
+      "schema": "SeoDailyReport",
+      "description": "Daily Excel sheet rows submitted by SEO team members"
     }
   }
 }

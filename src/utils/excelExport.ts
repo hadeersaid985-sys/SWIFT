@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { ClientRenewal, Task, TeamMember } from '../types/crm';
+import { formatClientCategoriesLabel } from './clientCategories';
 
 /**
  * Export Client Renewals & Dossiers to Excel (.xlsx)
@@ -12,6 +13,7 @@ export const exportClientsToExcel = (clients: ClientRenewal[], isManager: boolea
       'الشركة / الجهة': c.company || '-',
       'رقم الهاتف': c.phone || '-',
       'البريد الإلكتروني': c.email || '-',
+      'تصنيف العميل': formatClientCategoriesLabel(c),
       'اسم باقة الخدمة': c.serviceName,
     };
 

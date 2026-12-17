@@ -4,6 +4,7 @@ import {
   OperationType,
   isOfflineOrTransientFirestoreError,
   isPermissionDeniedError,
+  isQuotaExceededFirestoreError,
   buildFirestoreErrorInfo,
   getFirestoreInitSettings,
   hasSeedSentinel,
@@ -89,4 +90,19 @@ test('seed sentinel helpers persist and read completion flags safely', () => {
   markSeedSentinel('seed_team', fakeStorage);
   assert.equal(hasSeedSentinel('seed_team', fakeStorage), true);
   assert.equal(hasSeedSentinel('seed_team', null), false);
+});
+
+test('isQuotaExceededFirestoreError detects resource-exhausted and quota messages', () => {
+  assert.equal(
+    isQuotaExceededFirestoreError({ code: 'resource-exhausted', message: 'Quota limit exceeded' }),
+    true
+  );
+  assert.equal(
+    isQuotaExceededFirestoreError(new Error('Free daily read units per project Quota exceeded')),
+    true
+  );
+  assert.equal(
+    isQuotaExceededFirestoreError({ code: 'permission-denied', message: 'Denied' }),
+    false
+  );
 });

@@ -40,6 +40,7 @@ import {
   Upload,
   Image as ImageIcon
 } from 'lucide-react';
+import { generateUniqueEmployeeCode } from '../../utils/userIdentity';
 import { useCRM, isTaskAssignedToUser } from '../../context/CRMContext';
 import { TeamMember, AccessLevel } from '../../types/crm';
 import { PayrollAttendanceView } from '../payroll/PayrollAttendanceView';
@@ -117,7 +118,7 @@ export const TeamView: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newMemberData, setNewMemberData] = useState({
     name: '',
-    employeeCode: `SM-${100 + team.length + 1}`,
+    employeeCode: generateUniqueEmployeeCode(team),
     role: '',
     department: 'المبيعات' as TeamMember['department'],
     email: '',
@@ -274,7 +275,7 @@ export const TeamView: React.FC = () => {
     setIsAddModalOpen(false);
     setNewMemberData({
       name: '',
-      employeeCode: `SM-${100 + team.length + 2}`,
+      employeeCode: generateUniqueEmployeeCode([...team, { employeeCode: newMemberData.employeeCode }]),
       role: '',
       department: 'المبيعات',
       email: '',

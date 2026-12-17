@@ -32,7 +32,7 @@ import { WeeklyExecutiveModal } from './WeeklyExecutiveModal';
 import { DailyTasksWorkReportModal } from './DailyTasksWorkReportModal';
 
 export const ReportsListView: React.FC = () => {
-  const { reports, addReport, deleteReport, currentUser } = useCRM();
+  const { reports, addReport, deleteReport, currentUser, setActiveTab, seoTeamMemberIds } = useCRM();
 
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
   const [selectedFileType, setSelectedFileType] = useState<'all' | 'pdf' | 'sheet' | 'system'>('all');
@@ -402,6 +402,35 @@ export const ReportsListView: React.FC = () => {
         >
           <Clock className="w-4 h-4" />
           <span>فتح التقرير اليومي المجمع 📋</span>
+        </button>
+      </div>
+
+      {/* Prominent SEO Team Daily Excel Sheet Banner */}
+      <div className="mx-3 sm:mx-4 mt-3 p-3.5 sm:p-4 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 border border-emerald-200/90 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-gradient-to-br from-emerald-600 to-teal-600 text-white rounded-xl shadow-xs shrink-0">
+            <FileSpreadsheet className="w-5 h-5 text-white" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-black text-slate-900 text-xs sm:text-sm">
+                خانة تيم السيو — التقرير اليومي على شيت الإكسيل ({seoTeamMemberIds.length} موظف)
+              </h3>
+              <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.2 rounded-full font-bold">
+                شيت إكسيل يومي 📊
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 mt-0.5">
+              اختيار أعضاء تيم السيو، رفع نموذج شيت الإكسيل المعتمد، ومتابعة وتصدير تقارير السيو اليومية لكل موظف.
+            </p>
+          </div>
+        </div>
+        <button
+          onClick={() => setActiveTab('seo_daily_report')}
+          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer hover:scale-102 shrink-0 self-start sm:self-auto"
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>فتح خانة تيم السيو 📗</span>
         </button>
       </div>
 

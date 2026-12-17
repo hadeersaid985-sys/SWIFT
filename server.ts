@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import { sanitizeTaskIntegrity, mergeTaskIntegrity, mergeTasksListIntegrity } from './src/utils/taskCompletionIntegrity.ts';
 import { buildPublicClientPortalPayload, isValidPortalShareToken } from './src/utils/crmPowerFeatures.ts';
+import { deduplicateTeamEmployeeCodes } from './src/utils/userIdentity.ts';
+import { createDefaultSeoExcelTemplate } from './src/utils/seoExcelUtils.ts';
 
 async function startServer() {
   const app = express();
@@ -99,7 +101,7 @@ async function startServer() {
       }
       sanitized.push(m);
     }
-    return sanitized;
+    return deduplicateTeamEmployeeCodes(sanitized);
   }
 
   // Safe file reader with fallback and automatic sync
@@ -184,6 +186,25 @@ async function startServer() {
             parsed.leads = (parsed.leads || []).filter((l: any) => !delLeadIds.has(l.id));
           }
           parsed.deletedLeadIds = Array.from(delLeadIds);
+
+          if (Array.isArray(latestParsed.seoTeamMemberIds) && !Array.isArray(parsed.seoTeamMemberIds)) {
+            parsed.seoTeamMemberIds = latestParsed.seoTeamMemberIds;
+          }
+          if (latestParsed.seoExcelTemplate && !parsed.seoExcelTemplate) {
+            parsed.seoExcelTemplate = latestParsed.seoExcelTemplate;
+          }
+          if (Array.isArray(latestParsed.seoDailyEntries) && latestParsed.seoDailyEntries.length > 0) {
+            const seoMap = new Map<string, any>((parsed.seoDailyEntries || []).map((e: any) => [e.id, e]));
+            latestParsed.seoDailyEntries.forEach((e: any) => {
+              if (e && e.id) {
+                const cur = seoMap.get(e.id);
+                if (!cur || new Date(e.updatedAt || 0).getTime() >= new Date(cur.updatedAt || 0).getTime()) {
+                  seoMap.set(e.id, e);
+                }
+              }
+            });
+            parsed.seoDailyEntries = Array.from(seoMap.values());
+          }
         } catch {}
       }
 
@@ -193,6 +214,9 @@ async function startServer() {
       parsed.meetings = Array.isArray(parsed.meetings) ? parsed.meetings : [];
       parsed.leads = Array.isArray(parsed.leads) ? parsed.leads : [];
       parsed.deletedLeadIds = Array.isArray(parsed.deletedLeadIds) ? parsed.deletedLeadIds : [];
+      parsed.seoTeamMemberIds = Array.isArray(parsed.seoTeamMemberIds) ? parsed.seoTeamMemberIds : ['user-eman', 'user-yomna', 'user-1797259121122'];
+      parsed.seoExcelTemplate = parsed.seoExcelTemplate && Array.isArray(parsed.seoExcelTemplate.columns) ? parsed.seoExcelTemplate : createDefaultSeoExcelTemplate();
+      parsed.seoDailyEntries = Array.isArray(parsed.seoDailyEntries) ? parsed.seoDailyEntries : [];
 
       // Guarantee Amira's meeting ("gx monthly report" on 2026-11-04 at 12:00 for موقع gx, host: هدير سعيد) is present
       const hasGxReport = parsed.meetings.some((m: any) => m.id === 'meet-gx-report' || (m.title && m.title.toLowerCase().includes('gx monthly report')));
@@ -338,6 +362,7 @@ async function startServer() {
           roaaInTeam.department = 'صناع المحتوى';
           roaaInTeam.employeeCode = 'SM-109';
         }
+        parsed.team = sanitizeTeam(parsed.team);
       }
 
       if (Array.isArray(parsed.clientRenewals)) {
@@ -1553,6 +1578,77 @@ async function startServer() {
     }
   });
 
+  // ==================== SEO TEAM DAILY EXCEL REPORT API ====================
+  app.get('/api/seo-reports', (_req, res) => {
+    try {
+      const data = readCurrentData();
+      return res.json({
+        seoTeamMemberIds: data.seoTeamMemberIds || ['user-eman', 'user-yomna', 'user-1797259121122'],
+        seoExcelTemplate: data.seoExcelTemplate || createDefaultSeoExcelTemplate(),
+        seoDailyEntries: data.seoDailyEntries || [],
+        updatedAt: data.updatedAt
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to load SEO daily reports' });
+    }
+  });
+
+  app.post('/api/seo-reports', (req, res) => {
+    try {
+      const { seoTeamMemberIds, seoExcelTemplate, entry, seoDailyEntries, deleteEntryId } = req.body || {};
+      const current = readCurrentData();
+
+      if (Array.isArray(seoTeamMemberIds)) {
+        current.seoTeamMemberIds = Array.from(new Set(seoTeamMemberIds.filter(Boolean)));
+      }
+      if (seoExcelTemplate && typeof seoExcelTemplate === 'object' && Array.isArray(seoExcelTemplate.columns)) {
+        current.seoExcelTemplate = seoExcelTemplate;
+      }
+
+      let entries: any[] = Array.isArray(current.seoDailyEntries) ? current.seoDailyEntries : [];
+      if (deleteEntryId) {
+        entries = entries.filter((e: any) => e.id !== deleteEntryId);
+      }
+      if (Array.isArray(seoDailyEntries)) {
+        const map = new Map<string, any>(entries.map((e: any) => [e.id, e]));
+        seoDailyEntries.forEach((e: any) => {
+          if (e && e.id) map.set(e.id, e);
+        });
+        entries = Array.from(map.values());
+      }
+      if (entry && entry.id) {
+        const idx = entries.findIndex((e: any) => e.id === entry.id);
+        const stamped = { ...entry, updatedAt: entry.updatedAt || new Date().toISOString() };
+        if (idx >= 0) {
+          entries[idx] = { ...entries[idx], ...stamped };
+        } else {
+          entries.unshift(stamped);
+        }
+      }
+      current.seoDailyEntries = entries;
+
+      saveData(current);
+      broadcastLiveSync({
+        type: 'SEO_REPORT_MUTATION',
+        seoTeamMemberIds: current.seoTeamMemberIds,
+        seoExcelTemplate: current.seoExcelTemplate,
+        seoDailyEntries: current.seoDailyEntries,
+        updatedAt: current.updatedAt
+      });
+
+      return res.json({
+        success: true,
+        seoTeamMemberIds: current.seoTeamMemberIds,
+        seoExcelTemplate: current.seoExcelTemplate,
+        seoDailyEntries: current.seoDailyEntries,
+        updatedAt: current.updatedAt
+      });
+    } catch (err) {
+      console.error('Error saving SEO daily report:', err);
+      return res.status(500).json({ error: 'Failed to save SEO daily report' });
+    }
+  });
+
   // Save / Sync full synchronized data with SMART MERGE (prevents cross-device data wiping)
   app.post('/api/data', (req, res) => {
     try {
@@ -1689,6 +1785,26 @@ async function startServer() {
         mergedLeads = Array.from(leadMap.values()).filter((l: any) => !delLeadSet.has(l.id));
       }
 
+      // Smart merge SEO reports & team config
+      const mergedSeoTeamIds = Array.isArray(incoming.seoTeamMemberIds)
+        ? incoming.seoTeamMemberIds
+        : (currentData.seoTeamMemberIds || ['user-eman', 'user-yomna', 'user-1797259121122']);
+      const mergedSeoTemplate = incoming.seoExcelTemplate && Array.isArray(incoming.seoExcelTemplate.columns)
+        ? incoming.seoExcelTemplate
+        : (currentData.seoExcelTemplate || createDefaultSeoExcelTemplate());
+      const seoEntriesMap = new Map<string, any>((currentData.seoDailyEntries || []).map((e: any) => [e.id, e]));
+      if (Array.isArray(incoming.seoDailyEntries)) {
+        incoming.seoDailyEntries.forEach((e: any) => {
+          if (e && e.id) {
+            const prev = seoEntriesMap.get(e.id);
+            if (!prev || new Date(e.updatedAt || 0).getTime() >= new Date(prev.updatedAt || 0).getTime()) {
+              seoEntriesMap.set(e.id, e);
+            }
+          }
+        });
+      }
+      const mergedSeoDailyEntries = Array.from(seoEntriesMap.values());
+
       const merged = {
         ...currentData,
         ...incoming,
@@ -1704,7 +1820,10 @@ async function startServer() {
         deletedTasks: Array.from(explicitDeletedSet).map(id => ({ id })),
         deletedMarketingCardIds,
         deletedMarketingListIds,
-        marketingBoards: mergedMarketingBoards
+        marketingBoards: mergedMarketingBoards,
+        seoTeamMemberIds: mergedSeoTeamIds,
+        seoExcelTemplate: mergedSeoTemplate,
+        seoDailyEntries: mergedSeoDailyEntries
       };
 
       saveData(merged);
@@ -1719,6 +1838,9 @@ async function startServer() {
         deletedLeadIds: Array.from(delLeadSet),
         attendanceRecords: mergedAttendance,
         meetings: mergedMeetings,
+        seoTeamMemberIds: mergedSeoTeamIds,
+        seoExcelTemplate: mergedSeoTemplate,
+        seoDailyEntries: mergedSeoDailyEntries,
         updatedAt: merged.updatedAt
       });
 

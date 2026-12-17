@@ -4,6 +4,7 @@ import { ChatProvider } from './context/ChatContext';
 import { Sidebar } from './components/Sidebar';
 import { TopNavbar } from './components/TopNavbar';
 import { ReportsListView } from './components/reports/ReportsListView';
+import { SeoDailyExcelView } from './components/reports/SeoDailyExcelView';
 import { HomeDashboard } from './components/dashboard/HomeDashboard';
 import { TasksView } from './components/tasks/TasksView';
 import { TeamView } from './components/team/TeamView';
@@ -129,6 +130,7 @@ const AppContent: React.FC = () => {
     brandConfig,
     isManager,
     isSalesUser,
+    isCurrentUserInSeoTeam,
     renewalsDueSoonCount
   } = useCRM();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
@@ -184,7 +186,8 @@ const AppContent: React.FC = () => {
     'mail',
     'chat',
     'profile',
-    ...(isSalesUser ? ['leads'] : [])
+    ...(isSalesUser ? ['leads'] : []),
+    ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])
   ];
   
   // Compute safe effective tab immediately to prevent blank content on role switch
@@ -194,13 +197,13 @@ const AppContent: React.FC = () => {
       return 'work_queue';
     }
     return activeTab || (isManager ? 'reports' : 'work_queue');
-  }, [isAuthenticated, isManager, activeTab, isSalesUser]);
+  }, [isAuthenticated, isManager, activeTab, isSalesUser, isCurrentUserInSeoTeam]);
 
   useEffect(() => {
     if (isAuthenticated && !isManager && !allowedEmployeeTabs.includes(activeTab)) {
       setActiveTab('work_queue');
     }
-  }, [isAuthenticated, isManager, activeTab, setActiveTab, isSalesUser]);
+  }, [isAuthenticated, isManager, activeTab, setActiveTab, isSalesUser, isCurrentUserInSeoTeam]);
 
   const handleLogout = () => {
     // Return directly to the main landing/home page (https://tazkoraio.com / /)
@@ -317,8 +320,9 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'mail' && <MailView />}
               {effectiveTab === 'chat' && <TeamChatView />}
               {effectiveTab === 'leads' && isSalesUser && <LeadsView />}
+              {effectiveTab === 'seo_daily_report' && isCurrentUserInSeoTeam && <SeoDailyExcelView />}
               {effectiveTab === 'tasks' && <TasksView />}
-              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'tasks', ...(isSalesUser ? ['leads'] : [])].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'tasks', ...(isSalesUser ? ['leads'] : []), ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])].includes(effectiveTab) && (
                 <WorkQueueView />
               )}
             </>
@@ -334,6 +338,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'suspended_contracts' && <SuspendedContractsView />}
               {effectiveTab === 'host_migration' && <HostMigrationView />}
               {effectiveTab === 'reports' && <ReportsListView />}
+              {effectiveTab === 'seo_daily_report' && <SeoDailyExcelView />}
               {effectiveTab === 'tasks' && <TasksView />}
               {effectiveTab === 'team' && <TeamView />}
               {effectiveTab === 'mail' && <MailView />}
@@ -362,7 +367,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'campaigns' && <ReportsListView />}
 
               {/* Fallback for unlisted manager tabs */}
-              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
                 <ReportsListView />
               )}
             </>

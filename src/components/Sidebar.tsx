@@ -42,7 +42,8 @@ import {
   Layers,
   AtSign,
   Award,
-  ShieldCheck
+  ShieldCheck,
+  FileSpreadsheet
 } from 'lucide-react';
 import { useCRM, isTaskAssignedToUser, isUserMentionedInTask } from '../context/CRMContext';
 import { useChat } from '../context/ChatContext';
@@ -69,7 +70,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
     setIsGitHubModalOpen,
     visibleClients,
     isSalesUser,
-    visibleLeads
+    visibleLeads,
+    isCurrentUserInSeoTeam,
+    seoTeamMemberIds
   } = useCRM();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -403,6 +406,29 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                       )}
                     </button>
                   )}
+
+                  {/* 9. تقرير تيم السيو اليومي - شيت إكسيل (يظهر فقط للموظفين المختارين في تيم السيو) */}
+                  {isCurrentUserInSeoTeam && (
+                    <button
+                      onClick={() => handleSelectTab('seo_daily_report')}
+                      className={`w-full text-right flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                        activeTab === 'seo_daily_report'
+                          ? 'bg-emerald-600 text-white font-bold shadow-xs'
+                          : 'text-emerald-200 hover:text-white hover:bg-[#24375a]/70'
+                      }`}
+                      title="التقرير اليومي لتيم السيو (شيت إكسيل)"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileSpreadsheet className={`w-4 h-4 shrink-0 ${activeTab === 'seo_daily_report' ? 'text-white' : 'text-emerald-400'}`} />
+                        {!isCollapsed && <span className="truncate">تقرير تيم السيو (شيت إكسيل)</span>}
+                      </div>
+                      {!isCollapsed && (
+                        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded font-bold">
+                          يومي
+                        </span>
+                      )}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -624,6 +650,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                 >
                   <BarChart2 className={`w-4 h-4 shrink-0 ${activeTab === 'reports' ? 'text-white' : 'text-[#f43f5e]'}`} />
                   {!isCollapsed && <span>التقارير</span>}
+                </button>
+              )}
+
+              {matchesSearch('تقرير تيم السيو شيت إكسيل') && (
+                <button
+                  onClick={() => handleSelectTab('seo_daily_report')}
+                  className={`w-full text-right flex items-center justify-between px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                    activeTab === 'seo_daily_report'
+                      ? 'bg-emerald-600 text-white font-bold'
+                      : 'text-[#e2e8f0] hover:bg-[#2b416a] hover:text-white'
+                  }`}
+                  title="تقرير تيم السيو اليومي (إكسيل)"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <FileSpreadsheet className={`w-4 h-4 shrink-0 ${activeTab === 'seo_daily_report' ? 'text-white' : 'text-emerald-400'}`} />
+                    {!isCollapsed && <span className="truncate">تقرير تيم السيو (إكسيل)</span>}
+                  </div>
+                  {!isCollapsed && (
+                    <span className="text-[10px] bg-emerald-500/25 text-emerald-200 px-1.5 py-0.2 rounded font-mono font-bold">
+                      {seoTeamMemberIds.length}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -1369,6 +1417,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                         </span>
                       </button>
                     )}
+
+                    {/* تقرير تيم السيو اليومي في قائمة الموبايل */}
+                    {isCurrentUserInSeoTeam && (
+                      <button
+                        onClick={() => handleSelectTab('seo_daily_report')}
+                        className={`w-full text-right flex items-center justify-between px-3 py-2.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                          activeTab === 'seo_daily_report' ? 'bg-emerald-600 text-white font-bold shadow-md' : 'text-emerald-200 hover:bg-[#24375a]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="truncate">تقرير تيم السيو (شيت إكسيل)</span>
+                        </div>
+                        <span className="text-[10px] bg-emerald-900/60 text-emerald-300 border border-emerald-600/40 px-2 py-0.5 rounded-full font-bold">
+                          يومي
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1409,6 +1475,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                   >
                     <BarChart2 className="w-4 h-4 text-[#f43f5e]" />
                     <span>التقارير</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleSelectTab('seo_daily_report')}
+                    className={`w-full text-right flex items-center justify-between px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'seo_daily_report' ? 'bg-emerald-600 text-white font-bold' : 'text-[#e2e8f0] hover:bg-[#2b416a]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                      <span>تقرير تيم السيو (إكسيل)</span>
+                    </div>
+                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.2 rounded font-mono font-bold">
+                      {seoTeamMemberIds.length}
+                    </span>
                   </button>
 
                   <button

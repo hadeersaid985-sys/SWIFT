@@ -481,6 +481,7 @@ export interface AccountMonthlyTask {
 
 // Client Renewals Tracker (مواعيد تجديد اشتراكات العملاء والتنبيهات بـ 4 أيام)
 export type RenewalStatus = 'active' | 'renewing_soon' | 'overdue' | 'renewed' | 'cancelled' | 'suspended';
+export type ClientServiceCategory = 'seo' | 'social_media' | 'website';
 
 export interface ClientRenewal {
   id: string;
@@ -493,6 +494,7 @@ export interface ClientRenewal {
   websiteUrl?: string; // رابط موقع العميل / الويب سايت
   logoUrl?: string; // شعار أو لوجو العميل (Base64 أو رابط صورة)
   serviceName: string; // e.g. "استضافة وسيرفرات 2 دومين", "باقة سيو وذكاء اصطناعي GEO", "نظام CRM وسيلز"
+  clientCategories?: ClientServiceCategory[]; // تصنيف العميل: عملاء سيو / عملاء سوشال ميديا / عملاء مواقع
   planCycle: 'شهري' | 'ربع سنوي' | 'نصف سنوي' | 'سنوي';
   amount: number;
   currency: string; // e.g. "ر.س", "د.ك", "$"
@@ -1160,5 +1162,35 @@ export interface MonthlyPerformanceReview {
   reviewedBy: string;
   reviewedAt?: string;
   createdAt: string;
+}
+
+// ==================== 5. تقارير تيم السيو اليومية (شيت الإكسيل التفاعلي) ====================
+export interface SeoExcelSheetTemplate {
+  id: string;
+  title: string;
+  fileName?: string;
+  columns: string[];
+  sampleRows?: string[][];
+  memberSheetLinks?: Record<string, string>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface SeoDailySheetEntry {
+  id: string; // `${date}__${employeeId}`
+  date: string; // YYYY-MM-DD
+  employeeId: string;
+  employeeName: string;
+  employeeAvatar?: string;
+  columns: string[];
+  rows: string[][];
+  fileName?: string;
+  notes?: string;
+  adminComment?: string;
+  status: 'draft' | 'submitted' | 'reviewed';
+  submittedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  updatedAt: string;
 }
 
