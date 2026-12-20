@@ -5,6 +5,7 @@ import { Sidebar } from './components/Sidebar';
 import { TopNavbar } from './components/TopNavbar';
 import { ReportsListView } from './components/reports/ReportsListView';
 import { SeoDailyExcelView } from './components/reports/SeoDailyExcelView';
+import { TeamDailyExcelView } from './components/reports/TeamDailyExcelView';
 import { HomeDashboard } from './components/dashboard/HomeDashboard';
 import { TasksView } from './components/tasks/TasksView';
 import { TeamView } from './components/team/TeamView';
@@ -339,6 +340,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'host_migration' && <HostMigrationView />}
               {effectiveTab === 'reports' && <ReportsListView />}
               {effectiveTab === 'seo_daily_report' && <SeoDailyExcelView />}
+              {effectiveTab === 'team_daily_report' && isManager && <TeamDailyExcelView />}
               {effectiveTab === 'tasks' && <TasksView />}
               {effectiveTab === 'team' && <TeamView />}
               {effectiveTab === 'mail' && <MailView />}
@@ -367,7 +369,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'campaigns' && <ReportsListView />}
 
               {/* Fallback for unlisted manager tabs */}
-              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'team_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
                 <ReportsListView />
               )}
             </>

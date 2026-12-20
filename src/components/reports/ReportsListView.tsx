@@ -32,7 +32,7 @@ import { WeeklyExecutiveModal } from './WeeklyExecutiveModal';
 import { DailyTasksWorkReportModal } from './DailyTasksWorkReportModal';
 
 export const ReportsListView: React.FC = () => {
-  const { reports, addReport, deleteReport, currentUser, setActiveTab, seoTeamMemberIds } = useCRM();
+  const { reports, addReport, deleteReport, currentUser, setActiveTab, seoTeamMemberIds, isManager, team } = useCRM();
 
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
   const [selectedFileType, setSelectedFileType] = useState<'all' | 'pdf' | 'sheet' | 'system'>('all');
@@ -404,6 +404,37 @@ export const ReportsListView: React.FC = () => {
           <span>فتح التقرير اليومي المجمع 📋</span>
         </button>
       </div>
+
+      {/* Admin-Only All-Team Daily Excel Report Banner */}
+      {isManager && (
+        <div className="mx-3 sm:mx-4 mt-3 p-3.5 sm:p-4 bg-gradient-to-r from-indigo-50 via-violet-50 to-slate-50 border border-indigo-200/90 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-gradient-to-br from-indigo-600 to-slate-800 text-white rounded-xl shadow-xs shrink-0">
+              <FileSpreadsheet className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-black text-slate-900 text-xs sm:text-sm">
+                  تقرير وشيت التيم اليومي الشامل (كل التخصصات — {(team || []).filter(m => m && m.accessLevel !== 'admin' && m.id !== 'user-1').length} موظف)
+                </h3>
+                <span className="text-[10px] bg-indigo-700 text-white px-2 py-0.2 rounded-full font-bold">
+                  خاص بالأدمن فقط 🔒
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                متابعة شغل جميع أعضاء التيم باختلاف تخصصاتهم يومياً، الحضور والانصراف، الوقت المسجل، وتقارير شيت السيو مع تصدير شيت إكسيل شامل (3 شيتات).
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setActiveTab('team_daily_report')}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer hover:scale-102 shrink-0 self-start sm:self-auto"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>فتح تقرير التيم الشامل</span>
+          </button>
+        </div>
+      )}
 
       {/* Prominent SEO Team Daily Excel Sheet Banner */}
       <div className="mx-3 sm:mx-4 mt-3 p-3.5 sm:p-4 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 border border-emerald-200/90 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">

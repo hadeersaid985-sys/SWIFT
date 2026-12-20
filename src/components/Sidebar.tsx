@@ -61,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
     setActiveTab,
     unreadEmailsCount,
     tasks,
+    team,
     currentUser,
     setIsBrandModalOpen,
     isManager,
@@ -74,6 +75,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
     isCurrentUserInSeoTeam,
     seoTeamMemberIds
   } = useCRM();
+
+  const nonAdminTeamCount = (team || []).filter(
+    m => m && m.accessLevel !== 'admin' && m.id !== 'user-1'
+  ).length;
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [salesOpen, setSalesOpen] = useState(true);
@@ -670,6 +675,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                   {!isCollapsed && (
                     <span className="text-[10px] bg-emerald-500/25 text-emerald-200 px-1.5 py-0.2 rounded font-mono font-bold">
                       {seoTeamMemberIds.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {isManager && matchesSearch('تقرير التيم اليومي كل التخصصات شيت إكسيل الشامل') && (
+                <button
+                  onClick={() => handleSelectTab('team_daily_report')}
+                  className={`w-full text-right flex items-center justify-between px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                    activeTab === 'team_daily_report'
+                      ? 'bg-indigo-600 text-white font-bold'
+                      : 'text-[#e2e8f0] hover:bg-[#2b416a] hover:text-white'
+                  }`}
+                  title="تقرير التيم اليومي الشامل (كل التخصصات - للأدمن فقط)"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Layers className={`w-4 h-4 shrink-0 ${activeTab === 'team_daily_report' ? 'text-white' : 'text-indigo-400'}`} />
+                    {!isCollapsed && <span className="truncate">تقرير التيم اليومي (إكسيل)</span>}
+                  </div>
+                  {!isCollapsed && (
+                    <span className="text-[10px] bg-indigo-500/25 text-indigo-200 px-1.5 py-0.2 rounded font-mono font-bold">
+                      {nonAdminTeamCount}
                     </span>
                   )}
                 </button>
@@ -1491,6 +1518,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                       {seoTeamMemberIds.length}
                     </span>
                   </button>
+
+                  {isManager && (
+                    <button
+                      onClick={() => handleSelectTab('team_daily_report')}
+                      className={`w-full text-right flex items-center justify-between px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                        activeTab === 'team_daily_report' ? 'bg-indigo-600 text-white font-bold' : 'text-[#e2e8f0] hover:bg-[#2b416a]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <Layers className="w-4 h-4 text-indigo-400" />
+                        <span>تقرير التيم اليومي (إكسيل)</span>
+                      </div>
+                      <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.2 rounded font-mono font-bold">
+                        {nonAdminTeamCount}
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     onClick={() => handleSelectTab('analytics')}
