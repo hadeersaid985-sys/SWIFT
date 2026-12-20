@@ -11,7 +11,11 @@ import {
   buildSeoDailySystemTaskRows,
   mapSystemTasksToTemplateRows,
   buildSeoSystemTasksWorkbook,
-  buildFullSeoDualWorkbook
+  buildFullSeoDualWorkbook,
+  isSeoTeamLeader,
+  resolveSeoViewRole,
+  getSeoRolePermissions,
+  buildConsolidatedDailyRows
 } from './seoExcelUtils';
 
 test('parseExcelWorkbookBuffer parses .xlsx header columns and data rows accurately', () => {
@@ -264,4 +268,134 @@ test('buildSeoSystemTasksWorkbook and buildFullSeoDualWorkbook generate valid mu
   const dualBuf = XLSX.write(dualWb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   const readBack = XLSX.read(dualBuf, { type: 'array' });
   assert.deepEqual(readBack.SheetNames, ['الشيت المعتمد وتقارير السيو', 'تجميع التاسكات اليومية']);
+});
+
+test('SEO leader role strictly grants consolidated team view to Yomna and restricts Eman/Abdullatif to personal sheet only', () => {
+  const seoIds = ['user-eman', 'user-yomna', 'user-1797259121122'];
+
+  const yomna = {
+    id: 'user-yomna',
+    name: 'Yomna',
+    username: 'Yomna',
+    employeeCode: 'SM-107',
+    role: 'SEO',
+    accessLevel: 'member'
+  } as TeamMember;
+
+  const eman = {
+    id: 'user-eman',
+    name: 'Eman Ashraf',
+    username: 'Eman',
+    employeeCode: 'SM-104',
+    role: 'SEO',
+    accessLevel: 'member'
+  } as TeamMember;
+
+  const abdullatif = {
+    id: 'user-1797259121122',
+    name: 'abdullatif',
+    username: 'abdullatif',
+    employeeCode: 'SM-112',
+    role: 'SEO',
+    accessLevel: 'member'
+  } as TeamMember;
+
+  const admin = {
+    id: 'user-1',
+    name: 'هدير سعيد',
+    username: 'hadeer.admin',
+    accessLevel: 'admin'
+  } as TeamMember;
+
+  const fakeStaleCodeUser = {
+    id: 'user-other',
+    name: 'Other User',
+    username: 'other',
+    employeeCode: 'SM-107',
+    accessLevel: 'member'
+  } as TeamMember;
+
+  assert.equal(isSeoTeamLeader(yomna), true);
+  assert.equal(isSeoTeamLeader(eman), false);
+  assert.equal(isSeoTeamLeader(abdullatif), false);
+  assert.equal(isSeoTeamLeader(fakeStaleCodeUser), false);
+
+  assert.equal(resolveSeoViewRole(admin, true, seoIds), 'admin');
+  assert.equal(resolveSeoViewRole(yomna, false, seoIds), 'seo_leader');
+  assert.equal(resolveSeoViewRole(eman, false, seoIds), 'seo_member');
+  assert.equal(resolveSeoViewRole(abdullatif, false, seoIds), 'seo_member');
+  assert.equal(resolveSeoViewRole(yomna, false, ['user-eman']), 'none');
+  assert.equal(resolveSeoViewRole(fakeStaleCodeUser, false, seoIds), 'none');
+
+  const leaderPerms = getSeoRolePermissions('seo_leader');
+  assert.equal(leaderPerms.canAccessModule, true);
+  assert.equal(leaderPerms.canViewConsolidatedTeamSheet, true);
+  assert.equal(leaderPerms.canViewTeamSystemTasks, true);
+  assert.equal(leaderPerms.canExportConsolidatedTeam, true);
+  assert.equal(leaderPerms.canEditOwnDailySheet, true);
+  assert.equal(leaderPerms.canManageTeamAndTemplate, false);
+  assert.equal(leaderPerms.canReviewEntries, false);
+
+  const memberPerms = getSeoRolePermissions('seo_member');
+  assert.equal(memberPerms.canAccessModule, true);
+  assert.equal(memberPerms.canViewConsolidatedTeamSheet, false);
+  assert.equal(memberPerms.canViewTeamSystemTasks, false);
+  assert.equal(memberPerms.canExportConsolidatedTeam, false);
+  assert.equal(memberPerms.canManageTeamAndTemplate, false);
+  assert.equal(memberPerms.canReviewEntries, false);
+  assert.equal(memberPerms.canEditOwnDailySheet, true);
+});
+
+test('buildConsolidatedDailyRows combines all SEO team member entries cleanly including missing rows', () => {
+  const eman = { id: 'user-eman', name: 'Eman Ashraf', employeeCode: 'SM-104' } as TeamMember;
+  const yomna = { id: 'user-yomna', name: 'Yomna', employeeCode: 'SM-107' } as TeamMember;
+  const abdullatif = { id: 'user-1797259121122', name: 'abdullatif', employeeCode: 'SM-112' } as TeamMember;
+
+  const entries = [
+    {
+      member: eman,
+      entry: {
+        id: '2026-12-17__user-eman',
+        date: '2026-12-17',
+        employeeId: 'user-eman',
+        employeeName: 'Eman Ashraf',
+        columns: ['العميل', 'المهمة'],
+        rows: [
+          ['سويفت', 'تحديث مقالات'],
+          ['الدرب', 'باك لينك']
+        ],
+        status: 'submitted' as const,
+        updatedAt: '2026-12-17T16:00:00Z'
+      }
+    },
+    { member: yomna },
+    {
+      member: abdullatif,
+      entry: {
+        id: '2026-12-17__user-1797259121122',
+        date: '2026-12-17',
+        employeeId: 'user-1797259121122',
+        employeeName: 'abdullatif',
+        columns: ['العميل', 'المهمة'],
+        rows: [['المتميزون', 'سكيما']],
+        status: 'reviewed' as const,
+        updatedAt: '2026-12-17T17:00:00Z'
+      }
+    }
+  ];
+
+  const rows = buildConsolidatedDailyRows('2026-12-17', entries, ['العميل', 'المهمة']);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].memberName, 'Eman Ashraf');
+  assert.equal(rows[0].statusLabel, 'تم التسليم');
+  assert.deepEqual(rows[0].cells, ['سويفت', 'تحديث مقالات']);
+  assert.equal(rows[1].memberName, 'Eman Ashraf');
+  assert.deepEqual(rows[1].cells, ['الدرب', 'باك لينك']);
+  assert.equal(rows[2].memberName, 'Yomna');
+  assert.equal(rows[2].status, 'missing');
+  assert.equal(rows[2].statusLabel, 'لم يُسلم');
+  assert.deepEqual(rows[2].cells, ['-', '-']);
+  assert.equal(rows[3].memberName, 'abdullatif');
+  assert.equal(rows[3].statusLabel, 'تمت المراجعة');
+  assert.deepEqual(rows[3].cells, ['المتميزون', 'سكيما']);
 });

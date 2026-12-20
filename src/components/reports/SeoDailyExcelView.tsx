@@ -41,7 +41,10 @@ import {
   exportFullSeoDualWorkbook,
   buildSeoDailySystemTaskRows,
   mapSystemTasksToTemplateRows,
-  isUserInSeoTeam
+  isUserInSeoTeam,
+  resolveSeoViewRole,
+  getSeoRolePermissions,
+  buildConsolidatedDailyRows
 } from '../../utils/seoExcelUtils';
 import { resolveMemberPrimaryCanonicalId } from '../../utils/userIdentity';
 import { getSystemDateString } from '../../utils/timeUtils';
@@ -92,6 +95,18 @@ export const SeoDailyExcelView: React.FC = () => {
 
   // Employee navigation (Sheet 1 vs Sheet 2)
   const [employeeActiveSheet, setEmployeeActiveSheet] = useState<'my_sheet' | 'my_system_tasks'>('my_sheet');
+
+  // SEO Leader navigation (defaults directly to consolidated team sheet)
+  const [leaderActiveSection, setLeaderActiveSection] = useState<
+    'consolidated_sheet' | 'team_system_tasks' | 'my_sheet'
+  >('consolidated_sheet');
+
+  const seoRole = useMemo(
+    () => resolveSeoViewRole(currentUser, isManager, seoTeamMemberIds),
+    [currentUser, isManager, seoTeamMemberIds]
+  );
+  const seoPerms = useMemo(() => getSeoRolePermissions(seoRole), [seoRole]);
+  const isSeoLeaderView = seoRole === 'seo_leader';
 
   // Template inputs
   const [templateTitleInput, setTemplateTitleInput] = useState<string>(seoExcelTemplate.title);
@@ -471,6 +486,27 @@ export const SeoDailyExcelView: React.FC = () => {
     return dateEntries.filter(item => item.member.id === selectedEmployeeFilter);
   }, [dateEntries, selectedEmployeeFilter]);
 
+  const consolidatedDailyRows = useMemo(
+    () => buildConsolidatedDailyRows(selectedDate, filteredDateEntries, activeColumns),
+    [selectedDate, filteredDateEntries, activeColumns]
+  );
+
+  const recentTeamReportDates = useMemo(() => {
+    const memberIds = new Set(selectedSeoMembers.map(m => m.id));
+    const memberCanons = new Set(
+      selectedSeoMembers.map(m => resolveMemberPrimaryCanonicalId(m)).filter(Boolean)
+    );
+    const dates = new Set<string>();
+    for (const entry of seoDailyEntries) {
+      if (!entry?.date) continue;
+      const eCanon = resolveMemberPrimaryCanonicalId({ id: entry.employeeId });
+      if (memberIds.has(entry.employeeId) || (eCanon && memberCanons.has(eCanon))) {
+        dates.add(entry.date);
+      }
+    }
+    return Array.from(dates).sort((a, b) => b.localeCompare(a)).slice(0, 8);
+  }, [seoDailyEntries, selectedSeoMembers]);
+
   const buildConsolidatedEntriesForExport = (): SeoDailySheetEntry[] => {
     const entries: SeoDailySheetEntry[] = dateEntries.map(({ member, entry }) =>
       entry || {
@@ -524,7 +560,7 @@ export const SeoDailyExcelView: React.FC = () => {
   }, [seoDailyEntries, currentUser]);
 
   // Security guard: unauthorized employees cannot view SEO report page
-  if (!isManager && !isCurrentUserInSeoTeam) {
+  if (!seoPerms.canAccessModule && !isManager && !isCurrentUserInSeoTeam) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-xl mx-auto mt-6 space-y-3">
         <ShieldCheck className="w-12 h-12 text-slate-400 mx-auto" />
@@ -563,16 +599,27 @@ export const SeoDailyExcelView: React.FC = () => {
               <h1 className="text-base sm:text-lg font-black tracking-tight">
                 {isManager
                   ? 'شيت تيم السيو + تجميع التاسكات اليومية'
-                  : 'التقرير اليومي لتيم السيو — شيت الإكسيل'}
+                  : isSeoLeaderView
+                  ? 'الشيت المجمع لتيم السيو — لوحة ليدر السيو'
+                  : 'الشيت اليومي لتيم السيو — تقريرك الخاص'}
               </h1>
+              {isSeoLeaderView && (
+                <span className="text-[10px] bg-amber-400/25 text-amber-200 border border-amber-300/40 px-2.5 py-0.5 rounded-full font-black">
+                  ليدر تيم السيو
+                </span>
+              )}
               <span className="text-[10px] bg-emerald-500/25 text-emerald-200 border border-emerald-400/30 px-2.5 py-0.5 rounded-full font-bold">
-                {selectedSeoMembers.length} موظف في تيم السيو
+                {seoPerms.canViewConsolidatedTeamSheet
+                  ? `${selectedSeoMembers.length} موظف في تيم السيو`
+                  : 'شيتك الخاص فقط'}
               </span>
             </div>
             <p className="text-[11px] text-emerald-100/85 mt-1 leading-relaxed">
               {isManager
                 ? 'الشيت الأول: أضف شيت الإكسيل الخاص بك أو رابط Google Sheet واملأه وتابع الفريق. الشيت الثاني: يجمع تلقائياً كل التاسكات اليومية من السيستم.'
-                : 'سجّل إنجازاتك في الشيت المعتمد أو اسحب تاسكاتك اليومية من السيستم تلقائياً، وراجع الشيت الثاني لتاسكاتك.'}
+                : isSeoLeaderView
+                ? 'بصفتك ليدر تيم السيو، يمكنك متابعة وتصدير الشيت المجمع لجميع أعضاء الفريق وتاسكاتهم اليومية من السيستم، بالإضافة إلى تسجيل تقريرك اليومي.'
+                : 'سجّل إنجازاتك اليومية في الشيت المعتمد أو راجع واسحب تاسكاتك اليومية من السيستم.'}
             </p>
           </div>
         </div>
@@ -590,7 +637,7 @@ export const SeoDailyExcelView: React.FC = () => {
             />
           </div>
 
-          {isManager && (
+          {seoPerms.canExportConsolidatedTeam && (
             <>
               <button
                 type="button"
@@ -1667,54 +1714,646 @@ export const SeoDailyExcelView: React.FC = () => {
           )}
         </div>
       ) : (
-        /* ================= SEO EMPLOYEE WORKSPACE ================= */
+        /* ================= SEO LEADER & MEMBER WORKSPACE ================= */
         <div className="space-y-4">
-          {/* Employee Two-Sheet Switcher */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setEmployeeActiveSheet('my_sheet')}
-                className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
-                  employeeActiveSheet === 'my_sheet'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                <span>الشيت الأول: تقريري اليومي ({draftRows.length})</span>
-              </button>
+          {isSeoLeaderView && (
+            <>
+              {/* SEO Leader Navigation Tabs */}
+              <div className="bg-white rounded-2xl border border-emerald-200 p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setLeaderActiveSection('consolidated_sheet')}
+                    className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
+                      leaderActiveSection === 'consolidated_sheet'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4" />
+                    <span>
+                      الشيت المجمع لتيم السيو ({submittedCount}/{selectedSeoMembers.length})
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setEmployeeActiveSheet('my_system_tasks')}
-                className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
-                  employeeActiveSheet === 'my_system_tasks'
-                    ? 'bg-teal-700 text-white shadow-xs'
-                    : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'
-                }`}
-              >
-                <ListTodo className="w-4 h-4" />
-                <span>
-                  الشيت الثاني: تاسكاتي من السيستم ({mySystemTasksSummary.stats.total})
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeaderActiveSection('team_system_tasks')}
+                    className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
+                      leaderActiveSection === 'team_system_tasks'
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'
+                    }`}
+                  >
+                    <ListTodo className="w-4 h-4" />
+                    <span>
+                      تاسكات تيم السيو المجمعة ({adminSystemTasksSummary.stats.total})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setLeaderActiveSection('my_sheet')}
+                    className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
+                      leaderActiveSection === 'my_sheet'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>تقريري اليومي ({draftRows.length})</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                    تم التسليم: {submittedCount}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                    مسودة: {draftCount}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 font-bold">
+                    لم يُسلم: {missingCount}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                    تاسكات اليوم: {adminSystemDayCount}
+                  </span>
+                  {seoExcelTemplate.sheetUrl && (
+                    <a
+                      href={seoExcelTemplate.sheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-black rounded-lg flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>فتح شيت الإدارة</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* LEADER SECTION 1: CONSOLIDATED TEAM DAILY SHEET */}
+              {leaderActiveSection === 'consolidated_sheet' && (
+                <div className="space-y-4">
+                  {/* Member filter + Quick dates */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-extrabold text-slate-700 flex items-center gap-1.5">
+                        <Users className="w-4 h-4 text-emerald-600" />
+                        <span>أعضاء تيم السيو:</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEmployeeFilter('all')}
+                        className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
+                          selectedEmployeeFilter === 'all'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        الكل ({selectedSeoMembers.length})
+                      </button>
+                      {selectedSeoMembers.map(m => {
+                        const memberEntry = findMemberEntryForDate(m, selectedDate);
+                        const hasSubmitted = Boolean(
+                          memberEntry?.status && memberEntry.status !== 'draft'
+                        );
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setSelectedEmployeeFilter(m.id)}
+                            className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer flex items-center gap-1.5 border transition-all ${
+                              selectedEmployeeFilter === m.id
+                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            <img src={m.avatar} alt={m.name} className="w-4 h-4 rounded-full object-cover" />
+                            <span>{m.name}</span>
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                hasSubmitted ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                              title={hasSubmitted ? 'تم التسليم' : 'قيد الانتظار'}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {recentTeamReportDates.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-500">أيام بها تقارير:</span>
+                        {recentTeamReportDates.map(d => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => setSelectedDate(d)}
+                            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold border cursor-pointer transition-all ${
+                              d === selectedDate
+                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {d}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Unified Consolidated Daily Table */}
+                  <div className="bg-white rounded-2xl border border-emerald-200 shadow-2xs overflow-hidden">
+                    <div className="p-4 bg-gradient-to-l from-emerald-50 via-teal-50 to-white border-b border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h2 className="font-black text-sm text-slate-900">
+                          الشيت المجمع لتيم السيو — يوم {selectedDate}
+                        </h2>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          عرض موحد لجميع تقارير أعضاء تيم السيو ({selectedSeoMembers.map(m => m.name).join(' • ')}) في جدول واحد.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const entriesForExport = buildConsolidatedEntriesForExport();
+                          exportConsolidatedSeoDayToExcel(
+                            selectedDate,
+                            entriesForExport,
+                            activeColumns,
+                            brandName
+                          );
+                          showToast(`تم تصدير الشيت المجمع لتيم السيو ليوم ${selectedDate} 📗`);
+                        }}
+                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>تصدير الشيت المجمع (.xlsx)</span>
+                      </button>
+                    </div>
+
+                    <div className="p-3.5">
+                      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table className="w-full text-right border-collapse min-w-[780px]">
+                          <thead>
+                            <tr className="bg-emerald-600 text-white font-black">
+                              <th className="py-2.5 px-2.5 w-10 text-center border-l border-emerald-500">#</th>
+                              <th className="py-2.5 px-3 border-l border-emerald-500 whitespace-nowrap">الموظف</th>
+                              <th className="py-2.5 px-3 border-l border-emerald-500 whitespace-nowrap">التاريخ</th>
+                              <th className="py-2.5 px-3 border-l border-emerald-500 whitespace-nowrap">الحالة</th>
+                              {activeColumns.map((col, cIdx) => (
+                                <th
+                                  key={cIdx}
+                                  className="py-2.5 px-3 border-l border-emerald-500 last:border-l-0 min-w-[130px]"
+                                >
+                                  {col}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {consolidatedDailyRows.map((row, rIdx) => (
+                              <tr key={row.rowKey} className="hover:bg-emerald-50/30">
+                                <td className="py-2 px-2.5 text-center font-mono font-bold text-slate-400 border-l border-slate-100">
+                                  {rIdx + 1}
+                                </td>
+                                <td className="py-2 px-3 font-black text-slate-900 border-l border-slate-100 whitespace-nowrap">
+                                  {row.memberName}
+                                </td>
+                                <td className="py-2 px-3 font-mono text-slate-600 border-l border-slate-100 whitespace-nowrap">
+                                  {row.date}
+                                </td>
+                                <td className="py-2 px-3 border-l border-slate-100 whitespace-nowrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                      row.status === 'reviewed'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : row.status === 'submitted'
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : row.status === 'draft'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {row.statusLabel}
+                                  </span>
+                                </td>
+                                {row.cells.map((cell, cIdx) => (
+                                  <td
+                                    key={cIdx}
+                                    className="py-2 px-3 text-slate-800 border-l border-slate-100 last:border-l-0 font-medium break-words max-w-[260px]"
+                                  >
+                                    {cell}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Per-member detail cards (read-only for SEO Leader) */}
+                  <div className="space-y-4">
+                    {filteredDateEntries.map(({ member, entry }) => {
+                      const cols = entry?.columns && entry.columns.length > 0 ? entry.columns : activeColumns;
+                      const rows = entry?.rows || [];
+                      const status = entry?.status;
+                      return (
+                        <div
+                          key={member.id}
+                          className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden"
+                        >
+                          <div className="p-3.5 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <img
+                                src={member.avatar}
+                                alt={member.name}
+                                className="w-10 h-10 rounded-full object-cover border border-slate-200"
+                              />
+                              <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-black text-sm text-slate-900">{member.name}</span>
+                                  <span className="text-[10px] font-mono bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-bold">
+                                    {member.employeeCode || '-'}
+                                  </span>
+                                  {status === 'reviewed' ? (
+                                    <span className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-black">
+                                      تمت المراجعة والاعتماد
+                                    </span>
+                                  ) : status === 'submitted' ? (
+                                    <span className="text-[10px] bg-blue-100 text-blue-800 border border-blue-300 px-2 py-0.5 rounded-full font-black">
+                                      تم التسليم ليوم {selectedDate}
+                                    </span>
+                                  ) : status === 'draft' ? (
+                                    <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-full font-bold">
+                                      مسودة محفوظة
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full font-bold">
+                                      لم يُسلم تقرير لهذا اليوم
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {member.role} • {rows.length} صفوف مسجلة بتاريخ {selectedDate}
+                                </div>
+                              </div>
+                            </div>
+
+                            {entry && (
+                              <button
+                                type="button"
+                                onClick={() => exportSeoDailyEntryToExcel(entry, brandName)}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>تصدير شيت {member.name} (.xlsx)</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {entry && rows.length > 0 ? (
+                            <div className="p-3.5 space-y-3">
+                              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                                <table className="w-full text-right border-collapse min-w-[650px]">
+                                  <thead>
+                                    <tr className="bg-emerald-50/90 border-b border-emerald-200 text-emerald-950 font-black">
+                                      <th className="py-2 px-3 w-10 text-center border-l border-emerald-200">#</th>
+                                      {cols.map((col, cIdx) => (
+                                        <th
+                                          key={cIdx}
+                                          className="py-2 px-3 border-l border-emerald-200 last:border-l-0"
+                                        >
+                                          {col}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {rows.map((row, rIdx) => (
+                                      <tr key={rIdx} className="hover:bg-slate-50">
+                                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-400 border-l border-slate-100">
+                                          {rIdx + 1}
+                                        </td>
+                                        {cols.map((_, cIdx) => (
+                                          <td
+                                            key={cIdx}
+                                            className="py-2 px-3 text-slate-800 border-l border-slate-100 last:border-l-0 font-medium break-words max-w-[260px]"
+                                          >
+                                            {row[cIdx] || '-'}
+                                          </td>
+                                        ))}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {entry.notes && (
+                                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-700">
+                                  <span className="font-black text-slate-900">ملاحظات الموظف: </span>
+                                  {entry.notes}
+                                </div>
+                              )}
+
+                              {entry.adminComment && (
+                                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-emerald-900">
+                                  <span className="font-black">تعليق الإدارة: </span>
+                                  {entry.adminComment}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="p-5 text-center text-slate-400 font-bold">
+                              لم يقم {member.name} بتسجيل بيانات في الشيت ليوم {selectedDate} بعد.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* LEADER SECTION 2: CONSOLIDATED TEAM SYSTEM TASKS */}
+              {leaderActiveSection === 'team_system_tasks' && (
+                <div className="bg-white rounded-2xl border border-teal-200 p-4 space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div className="flex items-start gap-2.5">
+                      <div className="p-2.5 bg-teal-600 text-white rounded-xl shrink-0">
+                        <ListTodo className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="font-black text-sm text-slate-900">
+                          الشيت المجمع لتاسكات تيم السيو من السيستم
+                        </h2>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          متابعة جميع التاسكات المسجلة على السيستم لأعضاء تيم السيو مع الحالة والوقت المسجل.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          exportSeoSystemTasksToExcel(selectedDate, adminSystemTasksSummary.rows, brandName);
+                          showToast(`تم تصدير شيت تاسكات تيم السيو ليوم ${selectedDate} 📊`);
+                        }}
+                        className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white font-black rounded-xl cursor-pointer flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>تصدير شيت التاسكات (.xlsx)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setSystemTasksMode('day_activity')}
+                        className={`px-3.5 py-1.5 rounded-xl font-black cursor-pointer transition-all ${
+                          systemTasksMode === 'day_activity'
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        تاسكات يوم {selectedDate} ({adminSystemDayCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSystemTasksMode('all_active')}
+                        className={`px-3.5 py-1.5 rounded-xl font-black cursor-pointer transition-all ${
+                          systemTasksMode === 'all_active'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        كل تاسكات تيم السيو ({adminSystemAllCount})
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-slate-600">تصفية بالموظف:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSystemTasksMemberFilter('all')}
+                        className={`px-3 py-1 rounded-xl font-bold cursor-pointer ${
+                          systemTasksMemberFilter === 'all'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        كل تيم السيو
+                      </button>
+                      {selectedSeoMembers.map(m => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setSystemTasksMemberFilter(m.id)}
+                          className={`px-3 py-1 rounded-xl font-bold cursor-pointer border ${
+                            systemTasksMemberFilter === m.id
+                              ? 'bg-teal-600 text-white border-teal-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center">
+                      <div className="text-[10px] text-slate-500 font-bold">إجمالي التاسكات</div>
+                      <div className="text-base font-black text-slate-900 mt-0.5">
+                        {adminSystemTasksSummary.stats.total}
+                      </div>
+                    </div>
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-center">
+                      <div className="text-[10px] text-emerald-700 font-bold">مكتمل</div>
+                      <div className="text-base font-black text-emerald-900 mt-0.5">
+                        {adminSystemTasksSummary.stats.completed}
+                      </div>
+                    </div>
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-center">
+                      <div className="text-[10px] text-blue-700 font-bold">قيد التنفيذ / مراجعة</div>
+                      <div className="text-base font-black text-blue-900 mt-0.5">
+                        {adminSystemTasksSummary.stats.inProgress}
+                      </div>
+                    </div>
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-center">
+                      <div className="text-[10px] text-amber-700 font-bold">معلق</div>
+                      <div className="text-base font-black text-amber-900 mt-0.5">
+                        {adminSystemTasksSummary.stats.pending}
+                      </div>
+                    </div>
+                    <div className="bg-teal-50 border border-teal-200 rounded-xl p-2.5 text-center col-span-2 sm:col-span-1">
+                      <div className="text-[10px] text-teal-700 font-bold flex items-center justify-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        <span>الوقت المسجل</span>
+                      </div>
+                      <div className="text-base font-black text-teal-900 mt-0.5">
+                        {adminSystemTasksSummary.stats.totalMinutes} د
+                      </div>
+                    </div>
+                  </div>
+
+                  {adminSystemTasksSummary.rows.length === 0 ? (
+                    <div className="border border-dashed border-slate-300 rounded-xl p-8 text-center space-y-2">
+                      <ListTodo className="w-8 h-8 text-slate-300 mx-auto" />
+                      <div className="font-black text-slate-700">
+                        لا توجد تاسكات على السيستم {systemTasksMode === 'day_activity' ? `مرتبطة بتاريخ ${selectedDate}` : ''} لأعضاء تيم السيو المحددين.
+                      </div>
+                      {systemTasksMode === 'day_activity' && adminSystemAllCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSystemTasksMode('all_active')}
+                          className="px-4 py-1.5 bg-teal-600 text-white font-bold rounded-xl cursor-pointer"
+                        >
+                          عرض كل تاسكات تيم السيو ({adminSystemAllCount})
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-right border-collapse min-w-[1050px]">
+                        <thead>
+                          <tr className="bg-teal-700 text-white font-black">
+                            <th className="py-2.5 px-2.5 w-10 text-center border-l border-teal-600">#</th>
+                            {SEO_SYSTEM_TASKS_COLUMNS.map((col, idx) => (
+                              <th
+                                key={idx}
+                                className="py-2.5 px-3 border-l border-teal-600 last:border-l-0"
+                              >
+                                {col}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {adminSystemTasksSummary.rows.map((row, rIdx) => (
+                            <tr key={`${row.memberId}_${row.taskId}`} className="hover:bg-teal-50/40">
+                              <td className="py-2 px-2.5 text-center font-mono font-bold text-slate-400 border-l border-slate-100">
+                                {rIdx + 1}
+                              </td>
+                              <td className="py-2 px-3 font-black text-slate-900 border-l border-slate-100 whitespace-nowrap">
+                                {row.memberName}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-600 border-l border-slate-100 whitespace-nowrap">
+                                {row.employeeCode}
+                              </td>
+                              <td className="py-2 px-3 font-bold text-slate-900 border-l border-slate-100 max-w-[220px]">
+                                {row.title}
+                              </td>
+                              <td className="py-2 px-3 text-slate-700 border-l border-slate-100 whitespace-nowrap">
+                                {row.clientName}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600 border-l border-slate-100 whitespace-nowrap">
+                                {row.category}
+                              </td>
+                              <td className="py-2 px-3 text-slate-700 border-l border-slate-100 whitespace-nowrap">
+                                {row.priorityLabel}
+                              </td>
+                              <td className="py-2 px-3 border-l border-slate-100 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                    row.status === 'completed'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : row.status === 'in_progress' || row.status === 'review'
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {row.statusLabel}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 font-mono font-bold text-teal-800 border-l border-slate-100 text-center">
+                                {row.loggedMinutes}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-600 border-l border-slate-100 whitespace-nowrap">
+                                {row.dueDate}
+                              </td>
+                              <td className="py-2 px-3 border-l border-slate-100 max-w-[160px] truncate">
+                                {row.externalUrl !== '-' && /^https?:\/\//i.test(row.externalUrl) ? (
+                                  <a
+                                    href={row.externalUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-emerald-700 hover:underline font-mono"
+                                  >
+                                    {row.externalUrl}
+                                  </a>
+                                ) : (
+                                  row.externalUrl
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600 max-w-[220px] break-words">
+                                {row.description}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Employee Two-Sheet Switcher (ONLY for regular SEO members: Eman & Abdullatif) */}
+          {!isSeoLeaderView && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setEmployeeActiveSheet('my_sheet')}
+                  className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
+                    employeeActiveSheet === 'my_sheet'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>الشيت الأول: تقريري اليومي ({draftRows.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEmployeeActiveSheet('my_system_tasks')}
+                  className={`px-4 py-2 rounded-xl font-black transition-all cursor-pointer flex items-center gap-2 ${
+                    employeeActiveSheet === 'my_system_tasks'
+                      ? 'bg-teal-700 text-white shadow-xs'
+                      : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'
+                  }`}
+                >
+                  <ListTodo className="w-4 h-4" />
+                  <span>
+                    الشيت الثاني: تاسكاتي من السيستم ({mySystemTasksSummary.stats.total})
+                  </span>
+                </button>
+              </div>
+
+              {seoExcelTemplate.sheetUrl && (
+                <a
+                  href={seoExcelTemplate.sheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-black rounded-xl flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>فتح شيت الإدارة المرفق</span>
+                </a>
+              )}
             </div>
+          )}
 
-            {seoExcelTemplate.sheetUrl && (
-              <a
-                href={seoExcelTemplate.sheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-black rounded-xl flex items-center gap-1.5"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>فتح شيت الإدارة المرفق</span>
-              </a>
-            )}
-          </div>
-
-          {employeeActiveSheet === 'my_sheet' ? (
+          {(isSeoLeaderView ? leaderActiveSection === 'my_sheet' : employeeActiveSheet === 'my_sheet') && (
             <>
               {/* Status + Template & Excel Actions Bar */}
               <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1960,7 +2599,9 @@ export const SeoDailyExcelView: React.FC = () => {
                 </div>
               )}
             </>
-          ) : (
+          )}
+
+          {!isSeoLeaderView && employeeActiveSheet === 'my_system_tasks' && (
             /* EMPLOYEE SHEET 2: PERSONAL SYSTEM DAILY TASKS */
             <div className="bg-white rounded-2xl border border-teal-200 p-4 space-y-4">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">

@@ -41,6 +41,7 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { generateUniqueEmployeeCode } from '../../utils/userIdentity';
+import { isUserSalesRole } from '../../utils/salesLeadVisibility';
 import { useCRM, isTaskAssignedToUser } from '../../context/CRMContext';
 import { TeamMember, AccessLevel } from '../../types/crm';
 import { PayrollAttendanceView } from '../payroll/PayrollAttendanceView';
@@ -129,7 +130,7 @@ export const TeamView: React.FC = () => {
     password: 'User@Swift2026',
     accessLevel: 'member' as AccessLevel,
     isAccountActive: true,
-    isSales: true,
+    isSales: false,
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
     linkedin: '',
     slack: '',
@@ -228,7 +229,7 @@ export const TeamView: React.FC = () => {
     setEditingMember(member);
     setEditFormData({
       ...member,
-      isSales: member.isSales ?? (member.department === 'المبيعات' || member.role?.toLowerCase().includes('sales') || member.role?.toLowerCase().includes('سيلز') || member.id === 'user-maibel'),
+      isSales: isUserSalesRole(member, false),
       socialAccounts: { ...member.socialAccounts }
     });
   };
@@ -239,7 +240,7 @@ export const TeamView: React.FC = () => {
 
     updateUserCredentials(editingMember.id, {
       ...editFormData,
-      isSales: Boolean(editFormData.isSales || editFormData.department === 'المبيعات' || editFormData.role?.toLowerCase().includes('sales') || editFormData.role?.toLowerCase().includes('سيلز') || editingMember.id === 'user-maibel')
+      isSales: Boolean(editFormData.isSales)
     });
     setEditingMember(null);
   };
@@ -261,7 +262,7 @@ export const TeamView: React.FC = () => {
       password: newMemberData.password,
       accessLevel: newMemberData.accessLevel,
       isAccountActive: newMemberData.isAccountActive,
-      isSales: Boolean(newMemberData.isSales || newMemberData.department === 'المبيعات' || newMemberData.role?.toLowerCase().includes('sales') || newMemberData.role?.toLowerCase().includes('سيلز')),
+      isSales: Boolean(newMemberData.isSales),
       avatar: newMemberData.avatar,
       status: 'online',
       socialAccounts: {
@@ -286,7 +287,7 @@ export const TeamView: React.FC = () => {
       password: 'User@Swift2026',
       accessLevel: 'member',
       isAccountActive: true,
-      isSales: true,
+      isSales: false,
       avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
       linkedin: '',
       slack: '',
@@ -610,7 +611,7 @@ export const TeamView: React.FC = () => {
                         <td className="py-3 px-3">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-[10px] text-slate-500">{member.department}</span>
-                            {Boolean(member.isSales || member.department === 'المبيعات' || member.role?.toLowerCase().includes('sales') || member.role?.toLowerCase().includes('سيلز') || member.id === 'user-maibel') && (
+                            {isUserSalesRole(member, false) && (
                               <span className="bg-purple-100 text-purple-800 border border-purple-200 px-1.5 py-0.2 rounded text-[9px] font-black">
                                 سيلز 💼
                               </span>
@@ -887,7 +888,7 @@ export const TeamView: React.FC = () => {
                       <span>{member.department}</span>
                       <span className="text-slate-300">•</span>
                       <span className="font-mono text-slate-600 font-bold">{member.employeeCode}</span>
-                      {Boolean(member.isSales || member.department === 'المبيعات' || member.role?.toLowerCase().includes('sales') || member.role?.toLowerCase().includes('سيلز') || member.id === 'user-maibel') && (
+                      {isUserSalesRole(member, false) && (
                         <span className="bg-purple-100 text-purple-800 border border-purple-200 px-1.5 py-0.2 rounded text-[9px] font-black mr-1">
                           سيلز 💼
                         </span>
@@ -1572,7 +1573,7 @@ export const TeamView: React.FC = () => {
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={Boolean(editFormData.isSales || editFormData.department === 'المبيعات' || editFormData.role?.toLowerCase().includes('sales') || editFormData.role?.toLowerCase().includes('سيلز') || editingMember.id === 'user-maibel')}
+                    checked={Boolean(editFormData.isSales)}
                     onChange={e => setEditFormData({
                       ...editFormData,
                       isSales: e.target.checked
@@ -1957,7 +1958,7 @@ export const TeamView: React.FC = () => {
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={Boolean(newMemberData.isSales || newMemberData.department === 'المبيعات' || newMemberData.role?.toLowerCase().includes('sales') || newMemberData.role?.toLowerCase().includes('سيلز'))}
+                    checked={Boolean(newMemberData.isSales)}
                     onChange={e => setNewMemberData({
                       ...newMemberData,
                       isSales: e.target.checked

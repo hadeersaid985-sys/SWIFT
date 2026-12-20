@@ -138,6 +138,169 @@ export const isUserInSeoTeam = (
   return false;
 };
 
+export const SEO_LEADER_CANONICAL_ID = 'user-yomna';
+
+export type SeoViewRole = 'admin' | 'seo_leader' | 'seo_member' | 'none';
+
+export interface SeoRolePermissions {
+  canAccessModule: boolean;
+  canViewConsolidatedTeamSheet: boolean;
+  canViewTeamSystemTasks: boolean;
+  canExportConsolidatedTeam: boolean;
+  canManageTeamAndTemplate: boolean;
+  canReviewEntries: boolean;
+  canEditOwnDailySheet: boolean;
+}
+
+export const isSeoTeamLeader = (
+  user: Partial<TeamMember> | null | undefined,
+  seoLeaderIds: string[] = [SEO_LEADER_CANONICAL_ID]
+): boolean => {
+  if (!user || !Array.isArray(seoLeaderIds) || seoLeaderIds.length === 0) {
+    return false;
+  }
+
+  const uid = (user.id || '').trim().toLowerCase();
+  const uname = (user.username || '').trim().toLowerCase();
+  const primaryCanon = resolveMemberPrimaryCanonicalId(user);
+
+  for (const leaderId of seoLeaderIds) {
+    const cleanLeader = (leaderId || '').trim().toLowerCase();
+    if (!cleanLeader) continue;
+
+    if (uid && cleanLeader === uid) return true;
+    if (uname && cleanLeader === uname) return true;
+    if (primaryCanon && cleanLeader === primaryCanon) return true;
+
+    const owner = CANONICAL_CODE_OWNERS[cleanLeader.toUpperCase()];
+    if (owner && owner === primaryCanon) return true;
+  }
+
+  return false;
+};
+
+export const resolveSeoViewRole = (
+  user: Partial<TeamMember> | null | undefined,
+  isManager: boolean,
+  seoTeamMemberIds: string[],
+  seoLeaderIds: string[] = [SEO_LEADER_CANONICAL_ID]
+): SeoViewRole => {
+  if (isManager) return 'admin';
+  if (!user) return 'none';
+  if (!isUserInSeoTeam(user, seoTeamMemberIds)) return 'none';
+  if (isSeoTeamLeader(user, seoLeaderIds)) return 'seo_leader';
+  return 'seo_member';
+};
+
+export const getSeoRolePermissions = (role: SeoViewRole): SeoRolePermissions => {
+  switch (role) {
+    case 'admin':
+      return {
+        canAccessModule: true,
+        canViewConsolidatedTeamSheet: true,
+        canViewTeamSystemTasks: true,
+        canExportConsolidatedTeam: true,
+        canManageTeamAndTemplate: true,
+        canReviewEntries: true,
+        canEditOwnDailySheet: true
+      };
+    case 'seo_leader':
+      return {
+        canAccessModule: true,
+        canViewConsolidatedTeamSheet: true,
+        canViewTeamSystemTasks: true,
+        canExportConsolidatedTeam: true,
+        canManageTeamAndTemplate: false,
+        canReviewEntries: false,
+        canEditOwnDailySheet: true
+      };
+    case 'seo_member':
+      return {
+        canAccessModule: true,
+        canViewConsolidatedTeamSheet: false,
+        canViewTeamSystemTasks: false,
+        canExportConsolidatedTeam: false,
+        canManageTeamAndTemplate: false,
+        canReviewEntries: false,
+        canEditOwnDailySheet: true
+      };
+    case 'none':
+    default:
+      return {
+        canAccessModule: false,
+        canViewConsolidatedTeamSheet: false,
+        canViewTeamSystemTasks: false,
+        canExportConsolidatedTeam: false,
+        canManageTeamAndTemplate: false,
+        canReviewEntries: false,
+        canEditOwnDailySheet: false
+      };
+  }
+};
+
+export interface ConsolidatedDailyTableRow {
+  rowKey: string;
+  memberId: string;
+  memberName: string;
+  employeeCode: string;
+  date: string;
+  status: 'reviewed' | 'submitted' | 'draft' | 'missing';
+  statusLabel: string;
+  cells: string[];
+}
+
+export const buildConsolidatedDailyRows = (
+  date: string,
+  items: Array<{ member: TeamMember; entry?: SeoDailySheetEntry }>,
+  activeColumns: string[]
+): ConsolidatedDailyTableRow[] => {
+  const cols = activeColumns && activeColumns.length > 0 ? activeColumns : DEFAULT_SEO_DAILY_COLUMNS;
+  const rows: ConsolidatedDailyTableRow[] = [];
+
+  for (const { member, entry } of items || []) {
+    const status: ConsolidatedDailyTableRow['status'] = entry?.status || 'missing';
+    const statusLabel =
+      status === 'reviewed'
+        ? 'تمت المراجعة'
+        : status === 'submitted'
+        ? 'تم التسليم'
+        : status === 'draft'
+        ? 'مسودة'
+        : 'لم يُسلم';
+
+    const entryCols = entry?.columns && entry.columns.length > 0 ? entry.columns : cols;
+    const normalized = normalizeSheetRows(entry?.rows || [], Math.max(cols.length, entryCols.length));
+
+    if (normalized.length === 0) {
+      rows.push({
+        rowKey: `${member.id}__empty`,
+        memberId: member.id,
+        memberName: member.name,
+        employeeCode: member.employeeCode || '-',
+        date: entry?.date || date,
+        status,
+        statusLabel,
+        cells: cols.map(() => '-')
+      });
+    } else {
+      normalized.forEach((r, idx) => {
+        rows.push({
+          rowKey: `${member.id}__${idx}`,
+          memberId: member.id,
+          memberName: member.name,
+          employeeCode: member.employeeCode || '-',
+          date: entry?.date || date,
+          status,
+          statusLabel,
+          cells: cols.map((_, cIdx) => r[cIdx] || '-')
+        });
+      });
+    }
+  }
+
+  return rows;
+};
+
 export const buildSeoDailyEntryWorkbook = (
   entry: Pick<SeoDailySheetEntry, 'date' | 'employeeName' | 'columns' | 'rows' | 'notes'>,
   _brandName: string = 'سويفت مايند'

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isLeadVisibleToUser, filterVisibleLeadsForUser, mergeLeadsListIntegrity } from './salesLeadVisibility';
+import { isLeadVisibleToUser, isUserSalesRole, filterVisibleLeadsForUser, mergeLeadsListIntegrity } from './salesLeadVisibility';
 import { Lead } from '../types/crm';
 
 const mockLeads: Lead[] = [
@@ -98,6 +98,42 @@ test('Non-sales employee (developer/accountant) sees 0 leads', () => {
   const dev = { id: 'user-dev', name: 'أحمد المطور', role: 'مطور واجهات', isSales: false, department: 'التطوير والتقنية' };
   const visible = filterVisibleLeadsForUser(mockLeads, dev, false);
   assert.equal(visible.length, 0);
+});
+
+test('Abdullatif (SEO) with isSales false or undefined is not sales and sees 0 leads', () => {
+  const abdullatifFalse = {
+    id: 'user-1797259121122',
+    name: 'abdullatif',
+    username: 'abdullatif',
+    role: 'SEO',
+    department: 'التطوير والتقنية',
+    isSales: false
+  };
+  const abdullatifUnset = {
+    id: 'user-1797259121122',
+    name: 'abdullatif',
+    username: 'abdullatif',
+    role: 'SEO',
+    department: 'التطوير والتقنية'
+  };
+  assert.equal(isUserSalesRole(abdullatifFalse, false), false);
+  assert.equal(isUserSalesRole(abdullatifUnset, false), false);
+  assert.equal(filterVisibleLeadsForUser(mockLeads, abdullatifFalse, false).length, 0);
+  assert.equal(filterVisibleLeadsForUser(mockLeads, abdullatifUnset, false).length, 0);
+});
+
+test('Explicit isSales: false disables leads access even when department is sales', () => {
+  const editorInSalesDept = {
+    id: 'user-editor',
+    name: 'Editor',
+    role: 'Video Editor',
+    department: 'المبيعات',
+    isSales: false
+  };
+  assert.equal(isUserSalesRole(editorInSalesDept, false), false);
+  assert.equal(isUserSalesRole(editorInSalesDept, true), true);
+  assert.equal(isUserSalesRole({ id: 'user-maibel', name: 'Maibel Emad', department: 'المبيعات', role: 'Sales' }, false), true);
+  assert.equal(isUserSalesRole({ id: 'user-custom-sales', name: 'Custom', department: 'التطوير والتقنية', role: 'SEO', isSales: true }, false), true);
 });
 
 test('Deleted leads are never resurrected when merging lists across devices', () => {

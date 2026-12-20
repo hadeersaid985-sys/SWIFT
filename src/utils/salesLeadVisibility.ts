@@ -50,6 +50,8 @@ export function getCanonicalUserId(val?: string | null): string {
 export function isUserSalesRole(user: { id?: string; name?: string; role?: string; department?: string; isSales?: boolean; username?: string; allowedTabs?: string[] } | null | undefined, isManager: boolean): boolean {
   if (isManager) return true;
   if (!user) return false;
+  if (user.isSales === false) return false;
+  if (user.isSales === true) return true;
 
   const uid = (user.id || '').toLowerCase();
   const uname = (user.username || '').toLowerCase();
@@ -58,7 +60,6 @@ export function isUserSalesRole(user: { id?: string; name?: string; role?: strin
   const dept = (user.department || '').toLowerCase();
 
   return Boolean(
-    user.isSales === true ||
     dept.includes('مبيعات') ||
     dept.includes('sales') ||
     role.includes('مبيعات') ||

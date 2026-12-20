@@ -130,7 +130,7 @@ import {
   saveSeoDailyReportToFirestore,
   onSeoDailyReportsSnapshot
 } from '../firebase';
-import { filterVisibleLeadsForUser, mergeLeadsListIntegrity } from '../utils/salesLeadVisibility';
+import { filterVisibleLeadsForUser, isUserSalesRole, mergeLeadsListIntegrity } from '../utils/salesLeadVisibility';
 import { resolveActiveTab, normalizeTabName } from '../utils/navigationState';
 import { GOLDEN_TASK_YOMNA_DESC, GOLDEN_TASK_AYA_DESC } from '../utils/taskDescriptionUtils';
 import { triggerUniversalNotification } from '../utils/notificationSystem';
@@ -1019,7 +1019,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTabState] = useState<string>(() => {
     try {
       const isUserAdmin = currentUser ? (currentUser.accessLevel === 'admin' || currentUser.accessLevel === 'manager' || currentUser.id === 'user-1') : false;
-      const isSales = currentUser ? (isUserAdmin || currentUser.department?.includes('مبيعات') || currentUser.department?.includes('Sales') || currentUser.role?.includes('مبيعات') || currentUser.role?.includes('Sales') || currentUser.name?.toLowerCase().includes('maibel') || currentUser.username?.toLowerCase().includes('maibel')) : false;
+      const isSales = isUserSalesRole(currentUser, isUserAdmin);
       const isSeoUser = currentUser ? (isUserAdmin || isUserInSeoTeam(currentUser, seoTeamMemberIds)) : false;
 
       const allowedEmployeeTabs = [
@@ -1085,7 +1085,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const storedTab = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}active_tab`);
 
         const isUserAdmin = currentUser.accessLevel === 'admin' || currentUser.accessLevel === 'manager' || currentUser.id === 'user-1';
-        const isSales = isUserAdmin || currentUser.department?.includes('مبيعات') || currentUser.department?.includes('Sales') || currentUser.role?.includes('مبيعات') || currentUser.role?.includes('Sales') || currentUser.name?.toLowerCase().includes('maibel') || currentUser.username?.toLowerCase().includes('maibel');
+        const isSales = isUserSalesRole(currentUser, isUserAdmin);
         const isSeoUser = isUserAdmin || isUserInSeoTeam(currentUser, seoTeamMemberIdsRef.current);
         const allowedEmployeeTabs = [
           'tasks',
@@ -1152,7 +1152,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}isAuthenticated`, 'true');
 
     const isUserAdmin = validUser.accessLevel === 'admin' || validUser.accessLevel === 'manager' || validUser.id === 'user-1';
-    const isSales = isUserAdmin || validUser.department?.includes('مبيعات') || validUser.department?.includes('Sales') || validUser.role?.includes('مبيعات') || validUser.role?.includes('Sales') || validUser.name?.toLowerCase().includes('maibel') || validUser.username?.toLowerCase().includes('maibel');
+    const isSales = isUserSalesRole(validUser, isUserAdmin);
     const isSeoUser = isUserAdmin || isUserInSeoTeam(validUser, seoTeamMemberIdsRef.current);
     const allowedEmployeeTabs = [
       'tasks',
@@ -4019,21 +4019,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
   }, [clientRenewals, isUserAdminOrRoot, currentUser]);
 
-  const isSalesUser = Boolean(
-    isUserAdminOrRoot ||
-    (currentUser && (
-      currentUser.isSales === true ||
-      currentUser.department === 'المبيعات' ||
-      currentUser.role?.toLowerCase().includes('sales') ||
-      currentUser.role?.toLowerCase().includes('سيلز') ||
-      currentUser.role?.toLowerCase().includes('مبيعات') ||
-      currentUser.id === 'user-maibel' ||
-      currentUser.username?.toLowerCase().includes('maibel') ||
-      currentUser.name?.toLowerCase().includes('maibel') ||
-      currentUser.name?.includes('مايبل') ||
-      currentUser.allowedTabs?.includes('leads')
-    ))
-  );
+  const isSalesUser = isUserSalesRole(currentUser, isUserAdminOrRoot);
 
   const visibleLeads = useMemo(() => {
     return filterVisibleLeadsForUser(leads, currentUser, isUserAdminOrRoot);

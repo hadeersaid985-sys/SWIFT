@@ -23,6 +23,7 @@ import { useCRM } from '../../context/CRMContext';
 import { TaskPriority, TaskStatus, DealStage, TeamMember } from '../../types/crm';
 import { generateStructuredTaskTemplate, isTaskDescriptionVague } from '../../utils/taskDescriptionUtils';
 import { generateUniqueEmployeeCode } from '../../utils/userIdentity';
+import { isUserSalesRole } from '../../utils/salesLeadVisibility';
 
 export const QuickModals: React.FC = () => {
   const {
@@ -1445,11 +1446,7 @@ export const QuickModals: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-1">
                   {team.map(member => {
                     const isChecked = leadAssignedMemberIds.includes(member.id);
-                    const isSales =
-                      member.department === 'المبيعات' ||
-                      member.role?.toLowerCase().includes('sales') ||
-                      member.role?.toLowerCase().includes('سيلز') ||
-                      member.id === 'user-maibel';
+                    const isSales = isUserSalesRole(member, false);
 
                     return (
                       <label
