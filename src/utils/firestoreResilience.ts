@@ -131,11 +131,12 @@ export function buildFirestoreErrorInfo(
 
 /**
  * Returns optimal Firestore transport settings for browser vs server environments.
- * Forcing long-polling in browsers prevents WebChannel streaming stalls behind proxies,
- * VPNs, antivirus HTTPS scanners, and embedded iframes that cause 10s backend timeouts.
+ * Auto-detecting long-polling lets healthy WebChannel streams succeed first and
+ * falls back cleanly behind proxies, VPNs, or embedded iframes without forcing
+ * every request through stalled long-poll connections.
  */
 export function getFirestoreInitSettings(isBrowser: boolean): {
-  experimentalForceLongPolling?: boolean;
+  experimentalAutoDetectLongPolling?: boolean;
   experimentalLongPollingOptions?: { timeoutSeconds: number };
   ignoreUndefinedProperties: boolean;
 } {
@@ -145,12 +146,98 @@ export function getFirestoreInitSettings(isBrowser: boolean): {
     };
   }
   return {
-    experimentalForceLongPolling: true,
+    experimentalAutoDetectLongPolling: true,
     experimentalLongPollingOptions: {
-      timeoutSeconds: 20,
+      timeoutSeconds: 15,
     },
     ignoreUndefinedProperties: true,
   };
+}
+
+export const FIRESTORE_CIRCUIT_STORAGE_KEY = 'swiftmynd_fs_circuit_state_v1';
+export const FIRESTORE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+export const FIRESTORE_OFFLINE_COOLDOWN_MS = 2 * 60 * 1000;
+
+export type FirestoreCircuitReason = 'quota' | 'offline';
+
+export interface FirestoreCircuitState {
+  reason: FirestoreCircuitReason;
+  until: number;
+}
+
+/**
+ * Reads the persisted Firestore circuit breaker state if still active.
+ */
+export function getFirestoreCircuitState(
+  storage?: Pick<Storage, 'getItem' | 'removeItem'> | null,
+  now: number = Date.now()
+): FirestoreCircuitState | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(FIRESTORE_CIRCUIT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FirestoreCircuitState>;
+    if (
+      (parsed.reason === 'quota' || parsed.reason === 'offline') &&
+      typeof parsed.until === 'number' &&
+      parsed.until > now
+    ) {
+      return { reason: parsed.reason, until: parsed.until };
+    }
+    storage.removeItem?.(FIRESTORE_CIRCUIT_STORAGE_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns true when Firestore should stay paused to avoid repeated 10s backend
+ * timeout errors or hammering a quota-exhausted database.
+ */
+export function isFirestoreCircuitOpen(
+  storage?: Pick<Storage, 'getItem' | 'removeItem'> | null,
+  now: number = Date.now()
+): boolean {
+  return getFirestoreCircuitState(storage, now) !== null;
+}
+
+/**
+ * Trips the Firestore circuit breaker for a bounded cooldown window.
+ */
+export function tripFirestoreCircuit(
+  reason: FirestoreCircuitReason,
+  storage?: Pick<Storage, 'setItem'> | null,
+  now: number = Date.now()
+): FirestoreCircuitState {
+  const cooldownMs =
+    reason === 'quota' ? FIRESTORE_QUOTA_COOLDOWN_MS : FIRESTORE_OFFLINE_COOLDOWN_MS;
+  const state: FirestoreCircuitState = {
+    reason,
+    until: now + cooldownMs,
+  };
+  if (storage) {
+    try {
+      storage.setItem(FIRESTORE_CIRCUIT_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+  return state;
+}
+
+/**
+ * Clears the Firestore circuit breaker so subsequent operations reconnect cleanly.
+ */
+export function clearFirestoreCircuit(
+  storage?: Pick<Storage, 'removeItem'> | null
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(FIRESTORE_CIRCUIT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 /**

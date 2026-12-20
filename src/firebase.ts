@@ -14,19 +14,26 @@ import {
   getDocs,
   writeBatch,
   getDocFromServer,
+  disableNetwork,
+  enableNetwork,
   deleteField
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { Task, AppNotification, ClientRenewal, ChatMessage, TeamMember, AttendanceRecord, Meeting, Lead, SeoExcelSheetTemplate, SeoDailySheetEntry } from './types/crm';
 import {
   OperationType,
+  FirestoreCircuitReason,
   buildFirestoreErrorInfo,
+  clearFirestoreCircuit,
+  getFirestoreCircuitState,
   getFirestoreInitSettings,
   hasSeedSentinel,
+  isFirestoreCircuitOpen,
   isOfflineOrTransientFirestoreError,
   isPermissionDeniedError,
   isQuotaExceededFirestoreError,
-  markSeedSentinel
+  markSeedSentinel,
+  tripFirestoreCircuit
 } from './utils/firestoreResilience';
 
 // Initialize Firebase App
@@ -51,14 +58,127 @@ export const db = createResilientFirestore();
 export const auth = getAuth(app);
 
 const safeLocalStorage = typeof window !== 'undefined' ? window.localStorage : null;
+const safeSessionStorage = typeof window !== 'undefined' ? window.sessionStorage : null;
+
+const FIRESTORE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+const CONNECTION_CHECK_TIMEOUT_MS = 6000;
+
+let isFirestorePaused = false;
+let onlineListenerRegistered = false;
+let loggedQuotaNotice = false;
+let loggedOfflineNotice = false;
+const activeSnapshotUnsubscribers = new Set<() => void>();
+
+function teardownActiveSnapshots(): void {
+  activeSnapshotUnsubscribers.forEach(unsub => {
+    try {
+      unsub();
+    } catch {}
+  });
+  activeSnapshotUnsubscribers.clear();
+}
+
+function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string): void {
+  tripFirestoreCircuit(reason, safeSessionStorage);
+  teardownActiveSnapshots();
+
+  if (!isFirestorePaused) {
+    isFirestorePaused = true;
+    void disableNetwork(db).catch(() => {});
+  }
+
+  if (reason === 'quota' && !loggedQuotaNotice) {
+    loggedQuotaNotice = true;
+    console.warn(
+      `[Firebase] Daily Firestore free-tier quota exceeded; switching cleanly to local & server sync fallback. Quota resets at midnight Pacific. Upgrade or inspect: ${FIRESTORE_CONSOLE_UPGRADE_URL}`
+    );
+  } else if (reason === 'offline' && !loggedOfflineNotice) {
+    loggedOfflineNotice = true;
+    console.warn(
+      `[Firebase] Cloud Firestore backend currently unreachable; switching cleanly to local & server sync fallback.${detail ? ` (${detail})` : ''}`
+    );
+  }
+
+  if (reason === 'offline' && !onlineListenerRegistered && typeof window !== 'undefined') {
+    onlineListenerRegistered = true;
+    window.addEventListener('online', () => {
+      const state = getFirestoreCircuitState(safeSessionStorage);
+      if (state?.reason === 'quota') return;
+      clearFirestoreCircuit(safeSessionStorage);
+      isFirestorePaused = false;
+      loggedOfflineNotice = false;
+      void enableNetwork(db).catch(() => {});
+    });
+  }
+}
+
+function canUseFirestoreNow(): boolean {
+  if (isFirestorePaused) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (isFirestoreCircuitOpen(safeSessionStorage)) {
+    const state = getFirestoreCircuitState(safeSessionStorage);
+    if (!isFirestorePaused) {
+      isFirestorePaused = true;
+      void disableNetwork(db).catch(() => {});
+    }
+    if (state?.reason === 'quota' && !loggedQuotaNotice) {
+      loggedQuotaNotice = true;
+      console.warn(
+        `[Firebase] Firestore paused (quota cooldown active); using local & server sync fallback. ${FIRESTORE_CONSOLE_UPGRADE_URL}`
+      );
+    }
+    return false;
+  }
+  return true;
+}
+
+function subscribeWhenReady(attach: () => () => void): () => void {
+  let cancelled = false;
+  let innerUnsub: (() => void) | null = null;
+
+  const cleanup = () => {
+    cancelled = true;
+    if (innerUnsub) {
+      activeSnapshotUnsubscribers.delete(innerUnsub);
+      try {
+        innerUnsub();
+      } catch {}
+      innerUnsub = null;
+    }
+  };
+
+  if (!canUseFirestoreNow()) {
+    return cleanup;
+  }
+
+  void connectionReadyPromise.then(ready => {
+    if (cancelled || !ready || !canUseFirestoreNow()) return;
+    try {
+      const unsub = attach();
+      if (cancelled) {
+        unsub();
+        return;
+      }
+      innerUnsub = unsub;
+      activeSnapshotUnsubscribers.add(unsub);
+    } catch {}
+  });
+
+  return cleanup;
+}
 
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): void {
-  if (isOfflineOrTransientFirestoreError(error) || isQuotaExceededFirestoreError(error)) {
-    console.warn(`[Firebase] Fallback mode (${operationType} on ${path ?? 'root'}):`, error instanceof Error ? error.message : String(error));
+  if (isQuotaExceededFirestoreError(error)) {
+    pauseFirestoreNetwork('quota');
+    return;
+  }
+
+  if (isOfflineOrTransientFirestoreError(error)) {
+    pauseFirestoreNetwork('offline', `${operationType} on ${path ?? 'root'}`);
     return;
   }
 
@@ -80,20 +200,45 @@ export function handleFirestoreError(
   }
 }
 
-// Validate Connection to Firestore on boot
-async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
+// Validate Connection to Firestore on boot before attaching listeners so quota/offline
+// states immediately pause the SDK instead of triggering 10s backend timeout errors.
+async function testConnection(): Promise<boolean> {
+  if (!canUseFirestoreNow()) {
+    return false;
   }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<'timeout'>(resolve => {
+    timeoutId = setTimeout(() => resolve('timeout'), CONNECTION_CHECK_TIMEOUT_MS);
+  });
+
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (isOfflineOrTransientFirestoreError(error)) {
-      console.warn('[Firebase] Firestore backend currently unreachable; operating with local & server sync fallback.');
+    const result = await Promise.race([
+      getDocFromServer(doc(db, 'test', 'connection')).then(() => 'ok' as const),
+      timeoutPromise
+    ]);
+    if (timeoutId) clearTimeout(timeoutId);
+    if (result === 'timeout') {
+      pauseFirestoreNetwork('offline', 'boot check timed out');
+      return false;
     }
+    clearFirestoreCircuit(safeSessionStorage);
+    return true;
+  } catch (error) {
+    if (timeoutId) clearTimeout(timeoutId);
+    if (isQuotaExceededFirestoreError(error)) {
+      pauseFirestoreNetwork('quota');
+      return false;
+    }
+    if (isOfflineOrTransientFirestoreError(error)) {
+      pauseFirestoreNetwork('offline', 'boot check failed');
+      return false;
+    }
+    return true;
   }
 }
-testConnection();
+
+const connectionReadyPromise: Promise<boolean> = testConnection();
 
 // Collection references
 const TASKS_COLLECTION = 'tasks';
@@ -107,7 +252,7 @@ const SMALL_COLLECTION_LIMIT = 150;
  * Save / Update a task in Firestore in real-time
  */
 export async function saveTaskToFirestore(task: Task): Promise<void> {
-  if (!task || !task.id) return;
+  if (!task || !task.id || !canUseFirestoreNow()) return;
   try {
     const taskRef = doc(db, TASKS_COLLECTION, task.id);
     const cleanPayload: any = { ...task };
@@ -127,12 +272,6 @@ export async function saveTaskToFirestore(task: Task): Promise<void> {
     });
     cleanPayload.updatedAt = new Date().toISOString();
     await setDoc(taskRef, cleanPayload, { merge: true });
-
-    // Also remove from deletedTasks if present
-    try {
-      const delRef = doc(db, DELETED_TASKS_COLLECTION, task.id);
-      await deleteDoc(delRef);
-    } catch {}
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${TASKS_COLLECTION}/${task.id}`);
   }
@@ -142,7 +281,7 @@ export async function saveTaskToFirestore(task: Task): Promise<void> {
  * Delete a task in Firestore and move to deletedTasks
  */
 export async function deleteTaskFromFirestore(taskId: string, taskData?: Task): Promise<void> {
-  if (!taskId) return;
+  if (!taskId || !canUseFirestoreNow()) return;
   try {
     const taskRef = doc(db, TASKS_COLLECTION, taskId);
     await deleteDoc(taskRef);
@@ -170,7 +309,7 @@ export async function deleteTaskFromFirestore(taskId: string, taskData?: Task): 
  * Bulk delete tasks
  */
 export async function bulkDeleteTasksFromFirestore(taskIds: string[], tasksList: Task[]): Promise<void> {
-  if (!Array.isArray(taskIds) || taskIds.length === 0) return;
+  if (!Array.isArray(taskIds) || taskIds.length === 0 || !canUseFirestoreNow()) return;
   try {
     const batch = writeBatch(db);
     taskIds.forEach(id => {
@@ -192,7 +331,7 @@ export async function bulkDeleteTasksFromFirestore(taskIds: string[], tasksList:
  * Restore a task from trash
  */
 export async function restoreTaskInFirestore(taskId: string, taskData: Task): Promise<void> {
-  if (!taskId) return;
+  if (!taskId || !canUseFirestoreNow()) return;
   try {
     const delRef = doc(db, DELETED_TASKS_COLLECTION, taskId);
     await deleteDoc(delRef);
@@ -208,7 +347,7 @@ export async function restoreTaskInFirestore(taskId: string, taskData: Task): Pr
  * Real-time listener for tasks across all devices
  */
 export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (err: any) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -224,17 +363,14 @@ export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (er
         if (onError) onError(err);
       }
     );
-  } catch (err) {
-    console.error('[Firebase] Failed to bind tasks listener:', err);
-    return () => {};
-  }
+  });
 }
 
 /**
  * Real-time listener for deleted tasks
  */
 export function onDeletedTasksSnapshot(onUpdate: (tasks: Task[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, DELETED_TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -249,16 +385,14 @@ export function onDeletedTasksSnapshot(onUpdate: (tasks: Task[]) => void) {
         handleFirestoreError(err, OperationType.LIST, DELETED_TASKS_COLLECTION);
       }
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
  * Save notification to Firestore
  */
 export async function saveNotificationToFirestore(notification: AppNotification): Promise<void> {
-  if (!notification || !notification.id) return;
+  if (!notification || !notification.id || !canUseFirestoreNow()) return;
   try {
     const notifRef = doc(db, NOTIFICATIONS_COLLECTION, notification.id);
     const cleanPayload: any = { ...notification };
@@ -275,7 +409,7 @@ export async function saveNotificationToFirestore(notification: AppNotification)
  * Real-time listener for notifications
  */
 export function onNotificationsSnapshot(onUpdate: (notifications: AppNotification[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, NOTIFICATIONS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -288,9 +422,7 @@ export function onNotificationsSnapshot(onUpdate: (notifications: AppNotificatio
       },
       err => handleFirestoreError(err, OperationType.LIST, NOTIFICATIONS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
@@ -298,7 +430,8 @@ export function onNotificationsSnapshot(onUpdate: (notifications: AppNotificatio
  */
 export async function seedInitialTasksIfEmpty(initialTasks: Task[]): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_seeded_tasks_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     const colRef = collection(db, TASKS_COLLECTION);
     const snap = await getDocs(query(colRef, limit(1)));
@@ -324,7 +457,7 @@ export async function seedInitialTasksIfEmpty(initialTasks: Task[]): Promise<voi
  * Save / Update a ClientRenewal in Firestore in real-time
  */
 export async function saveClientRenewalToFirestore(renewal: ClientRenewal): Promise<void> {
-  if (!renewal || !renewal.id) return;
+  if (!renewal || !renewal.id || !canUseFirestoreNow()) return;
   try {
     const renRef = doc(db, CLIENT_RENEWALS_COLLECTION, renewal.id);
     const cleanPayload: any = { ...renewal };
@@ -344,7 +477,7 @@ export async function saveClientRenewalToFirestore(renewal: ClientRenewal): Prom
  * Delete a ClientRenewal in Firestore
  */
 export async function deleteClientRenewalFromFirestore(renewalId: string): Promise<void> {
-  if (!renewalId) return;
+  if (!renewalId || !canUseFirestoreNow()) return;
   try {
     const renRef = doc(db, CLIENT_RENEWALS_COLLECTION, renewalId);
     await deleteDoc(renRef);
@@ -357,7 +490,7 @@ export async function deleteClientRenewalFromFirestore(renewalId: string): Promi
  * Real-time listener for ClientRenewals across all devices
  */
 export function onClientRenewalsSnapshot(onUpdate: (renewals: ClientRenewal[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, CLIENT_RENEWALS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -372,9 +505,7 @@ export function onClientRenewalsSnapshot(onUpdate: (renewals: ClientRenewal[]) =
       },
       err => handleFirestoreError(err, OperationType.LIST, CLIENT_RENEWALS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 const CHAT_MESSAGES_COLLECTION = 'teamChatMessages';
@@ -383,7 +514,7 @@ const CHAT_MESSAGES_COLLECTION = 'teamChatMessages';
  * Save / Send a chat message to Firestore in real-time
  */
 export async function saveChatMessageToFirestore(msg: ChatMessage): Promise<void> {
-  if (!msg || !msg.id) return;
+  if (!msg || !msg.id || !canUseFirestoreNow()) return;
   try {
     const msgRef = doc(db, CHAT_MESSAGES_COLLECTION, msg.id);
     const cleanPayload: any = { ...msg };
@@ -403,7 +534,7 @@ export async function saveChatMessageToFirestore(msg: ChatMessage): Promise<void
  * Delete a chat message in Firestore
  */
 export async function deleteChatMessageFromFirestore(msgId: string): Promise<void> {
-  if (!msgId) return;
+  if (!msgId || !canUseFirestoreNow()) return;
   try {
     const msgRef = doc(db, CHAT_MESSAGES_COLLECTION, msgId);
     await deleteDoc(msgRef);
@@ -416,7 +547,7 @@ export async function deleteChatMessageFromFirestore(msgId: string): Promise<voi
  * Real-time listener for Chat Messages across all team members & devices
  */
 export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -431,9 +562,7 @@ export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => vo
       },
       err => handleFirestoreError(err, OperationType.LIST, CHAT_MESSAGES_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
@@ -441,7 +570,8 @@ export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => vo
  */
 export async function seedInitialChatMessagesIfEmpty(initialMsgs: ChatMessage[]): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_seeded_chat_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     if (!initialMsgs || initialMsgs.length === 0) return;
     const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(1));
@@ -469,7 +599,8 @@ export async function seedInitialChatMessagesIfEmpty(initialMsgs: ChatMessage[])
  */
 export async function purgeDemoChatMessagesFromFirestore(): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_purged_demo_chat_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     const snap = await getDocs(q);
@@ -513,6 +644,7 @@ export async function purgeDemoChatMessagesFromFirestore(): Promise<void> {
  * Clear all chat messages from Firestore (for Admin chat reset)
  */
 export async function clearAllChatMessagesFromFirestore(): Promise<void> {
+  if (!canUseFirestoreNow()) return;
   try {
     const q = collection(db, CHAT_MESSAGES_COLLECTION);
     const snap = await getDocs(q);
@@ -535,7 +667,7 @@ const TEAM_COLLECTION = 'teamMembers';
  * Save / Update a Team Member in Firestore database in real-time
  */
 export async function saveTeamMemberToFirestore(member: TeamMember): Promise<void> {
-  if (!member || !member.id) return;
+  if (!member || !member.id || !canUseFirestoreNow()) return;
   try {
     const memberRef = doc(db, TEAM_COLLECTION, member.id);
     const cleanPayload: any = { ...member };
@@ -556,7 +688,7 @@ export async function saveTeamMemberToFirestore(member: TeamMember): Promise<voi
  * Specifically save new password to Firestore database
  */
 export async function saveTeamPasswordToFirestore(memberId: string, newPassword: string): Promise<void> {
-  if (!memberId || !newPassword) return;
+  if (!memberId || !newPassword || !canUseFirestoreNow()) return;
   try {
     const memberRef = doc(db, TEAM_COLLECTION, memberId);
     await setDoc(
@@ -578,7 +710,7 @@ export async function saveTeamPasswordToFirestore(memberId: string, newPassword:
  * Delete a Team Member from Firestore database
  */
 export async function deleteTeamMemberFromFirestore(memberId: string): Promise<void> {
-  if (!memberId) return;
+  if (!memberId || !canUseFirestoreNow()) return;
   try {
     const memberRef = doc(db, TEAM_COLLECTION, memberId);
     await deleteDoc(memberRef);
@@ -591,7 +723,7 @@ export async function deleteTeamMemberFromFirestore(memberId: string): Promise<v
  * Real-time listener for Team Members and Passwords across all devices
  */
 export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, TEAM_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -606,9 +738,7 @@ export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
       },
       err => handleFirestoreError(err, OperationType.LIST, TEAM_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
@@ -616,7 +746,8 @@ export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
  */
 export async function seedInitialTeamIfEmpty(initialTeam: TeamMember[]): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_seeded_team_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     const colRef = collection(db, TEAM_COLLECTION);
     const snap = await getDocs(query(colRef, limit(1)));
@@ -645,7 +776,7 @@ const ATTENDANCE_COLLECTION = 'attendance';
  * Save / Update an Attendance record in Firestore database in real-time
  */
 export async function saveAttendanceToFirestore(record: AttendanceRecord): Promise<void> {
-  if (!record || !record.id) return;
+  if (!record || !record.id || !canUseFirestoreNow()) return;
   try {
     const recordRef = doc(db, ATTENDANCE_COLLECTION, record.id);
     const cleanPayload: any = { ...record };
@@ -666,7 +797,7 @@ export async function saveAttendanceToFirestore(record: AttendanceRecord): Promi
  * Delete an Attendance record in Firestore
  */
 export async function deleteAttendanceFromFirestore(recordId: string): Promise<void> {
-  if (!recordId) return;
+  if (!recordId || !canUseFirestoreNow()) return;
   try {
     const recordRef = doc(db, ATTENDANCE_COLLECTION, recordId);
     await deleteDoc(recordRef);
@@ -679,7 +810,7 @@ export async function deleteAttendanceFromFirestore(recordId: string): Promise<v
  * Real-time listener for Attendance records across all devices (Mobile & Desktop)
  */
 export function onAttendanceSnapshot(onUpdate: (records: AttendanceRecord[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, ATTENDANCE_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -694,9 +825,7 @@ export function onAttendanceSnapshot(onUpdate: (records: AttendanceRecord[]) => 
       },
       err => handleFirestoreError(err, OperationType.LIST, ATTENDANCE_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 const MEETINGS_COLLECTION = 'meetings';
@@ -705,7 +834,7 @@ const MEETINGS_COLLECTION = 'meetings';
  * Save / Update a Meeting in Firestore database in real-time
  */
 export async function saveMeetingToFirestore(meeting: Meeting): Promise<void> {
-  if (!meeting || !meeting.id) return;
+  if (!meeting || !meeting.id || !canUseFirestoreNow()) return;
   try {
     const meetingRef = doc(db, MEETINGS_COLLECTION, meeting.id);
     const cleanPayload: any = { ...meeting };
@@ -726,7 +855,7 @@ export async function saveMeetingToFirestore(meeting: Meeting): Promise<void> {
  * Delete a Meeting in Firestore
  */
 export async function deleteMeetingFromFirestore(meetingId: string): Promise<void> {
-  if (!meetingId) return;
+  if (!meetingId || !canUseFirestoreNow()) return;
   try {
     const meetingRef = doc(db, MEETINGS_COLLECTION, meetingId);
     await deleteDoc(meetingRef);
@@ -739,7 +868,7 @@ export async function deleteMeetingFromFirestore(meetingId: string): Promise<voi
  * Real-time listener for Meetings across all devices (Admin and all team members)
  */
 export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, MEETINGS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -754,9 +883,7 @@ export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
       },
       err => handleFirestoreError(err, OperationType.LIST, MEETINGS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
@@ -764,7 +891,8 @@ export function onMeetingsSnapshot(onUpdate: (meetings: Meeting[]) => void) {
  */
 export async function seedInitialMeetingsIfEmpty(initialMeetings: Meeting[]): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_seeded_meetings_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     const colRef = collection(db, MEETINGS_COLLECTION);
     const snap = await getDocs(query(colRef, limit(1)));
@@ -793,7 +921,7 @@ const LEADS_COLLECTION = 'leads';
  * Save / Update a Lead in Firestore in real-time
  */
 export async function saveLeadToFirestore(lead: Lead): Promise<void> {
-  if (!lead || !lead.id) return;
+  if (!lead || !lead.id || !canUseFirestoreNow()) return;
   try {
     const leadRef = doc(db, LEADS_COLLECTION, lead.id);
     const cleanPayload: any = { ...lead };
@@ -816,7 +944,7 @@ const DELETED_LEADS_COLLECTION = 'deletedLeads';
  * Delete a Lead in Firestore and record in deletedLeads
  */
 export async function deleteLeadFromFirestore(leadId: string): Promise<void> {
-  if (!leadId) return;
+  if (!leadId || !canUseFirestoreNow()) return;
   try {
     const leadRef = doc(db, LEADS_COLLECTION, leadId);
     await deleteDoc(leadRef);
@@ -834,7 +962,7 @@ export async function deleteLeadFromFirestore(leadId: string): Promise<void> {
  * Real-time listener for Leads across all sales members & admin devices
  */
 export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, LEADS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -847,16 +975,14 @@ export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
       },
       err => handleFirestoreError(err, OperationType.LIST, LEADS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
  * Real-time listener for deleted leads
  */
 export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, DELETED_LEADS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -869,9 +995,7 @@ export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void)
       },
       err => handleFirestoreError(err, OperationType.LIST, DELETED_LEADS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 /**
@@ -879,7 +1003,8 @@ export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void)
  */
 export async function seedInitialLeadsIfEmpty(initialLeads: Lead[]): Promise<void> {
   const sentinelKey = 'swiftmynd_fs_seeded_leads_v1';
-  if (hasSeedSentinel(sentinelKey, safeLocalStorage)) return;
+  if (hasSeedSentinel(sentinelKey, safeLocalStorage) || !canUseFirestoreNow()) return;
+  if (!(await connectionReadyPromise) || !canUseFirestoreNow()) return;
   try {
     const colRef = collection(db, LEADS_COLLECTION);
     const snap = await getDocs(query(colRef, limit(1)));
@@ -923,6 +1048,7 @@ export async function saveSeoConfigToFirestore(
   seoTeamMemberIds: string[],
   template?: SeoExcelSheetTemplate
 ): Promise<void> {
+  if (!canUseFirestoreNow()) return;
   try {
     const configRef = doc(db, SEO_CONFIG_COLLECTION, 'default');
     const cleanTemplate = template
@@ -955,7 +1081,7 @@ export async function saveSeoConfigToFirestore(
 export function onSeoConfigSnapshot(
   onUpdate: (config: { seoTeamMemberIds?: string[]; template?: SeoExcelSheetTemplate }) => void
 ) {
-  try {
+  return subscribeWhenReady(() => {
     const configRef = doc(db, SEO_CONFIG_COLLECTION, 'default');
     return onSnapshot(
       configRef,
@@ -982,13 +1108,11 @@ export function onSeoConfigSnapshot(
       },
       err => handleFirestoreError(err, OperationType.GET, `${SEO_CONFIG_COLLECTION}/default`)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 export async function saveSeoDailyReportToFirestore(entry: SeoDailySheetEntry): Promise<void> {
-  if (!entry || !entry.id) return;
+  if (!entry || !entry.id || !canUseFirestoreNow()) return;
   try {
     const reportRef = doc(db, SEO_DAILY_REPORTS_COLLECTION, entry.id);
     const payload: Record<string, any> = {
@@ -1015,7 +1139,7 @@ export async function saveSeoDailyReportToFirestore(entry: SeoDailySheetEntry): 
 }
 
 export function onSeoDailyReportsSnapshot(onUpdate: (entries: SeoDailySheetEntry[]) => void) {
-  try {
+  return subscribeWhenReady(() => {
     const q = query(collection(db, SEO_DAILY_REPORTS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
     return onSnapshot(
       q,
@@ -1045,9 +1169,7 @@ export function onSeoDailyReportsSnapshot(onUpdate: (entries: SeoDailySheetEntry
       },
       err => handleFirestoreError(err, OperationType.LIST, SEO_DAILY_REPORTS_COLLECTION)
     );
-  } catch {
-    return () => {};
-  }
+  });
 }
 
 

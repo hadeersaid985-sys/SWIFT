@@ -22,6 +22,7 @@ import { useCRM } from '../../context/CRMContext';
 import {
   TEAM_DAILY_TASKS_COLUMNS,
   buildAllTeamDailyReport,
+  collectRecentTeamActiveDates,
   exportAllTeamDailySheetOnlyToExcel,
   exportAllTeamDailyToExcel,
   exportSingleMemberDailyToExcel,
@@ -29,6 +30,7 @@ import {
 } from '../../utils/teamDailyReportUtils';
 import { DEFAULT_SEO_DAILY_COLUMNS, normalizeSheetRows } from '../../utils/seoExcelUtils';
 import { getSystemDateString } from '../../utils/timeUtils';
+import { ArabicDatePicker } from '../common/ArabicDatePicker';
 
 const formatDuration = (minutes: number): string => {
   const mins = Math.max(0, Math.round(minutes || 0));
@@ -114,6 +116,13 @@ export const TeamDailyExcelView: React.FC = () => {
         includeAdmins: false
       }),
     [team, tasks, seoDailyEntries, attendanceRecords, selectedDate, mode, specialtyFilter, memberFilter, searchQuery]
+  );
+
+  const todayDate = getSystemDateString();
+
+  const allActiveDates = useMemo(
+    () => collectRecentTeamActiveDates(tasks, seoDailyEntries, attendanceRecords, 500),
+    [tasks, seoDailyEntries, attendanceRecords]
   );
 
   const nonAdminMembers = useMemo(
@@ -223,16 +232,14 @@ export const TeamDailyExcelView: React.FC = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
-            <label className="flex items-center gap-2 bg-white/10 hover:bg-white/15 border border-white/20 rounded-xl px-3 py-2 text-xs font-bold transition-colors">
-              <Calendar className="w-4 h-4 text-indigo-200 shrink-0" />
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={e => setSelectedDate(e.target.value)}
-                aria-label="اختيار تاريخ التقرير اليومي"
-                className="bg-transparent text-white text-xs font-bold focus:outline-none cursor-pointer"
-              />
-            </label>
+            <ArabicDatePicker
+              value={selectedDate}
+              onChange={setSelectedDate}
+              activeDates={allActiveDates}
+              todayDate={todayDate}
+              variant="dark"
+              ariaLabel="اختيار تاريخ التقرير اليومي"
+            />
 
             <button
               type="button"
@@ -320,29 +327,6 @@ export const TeamDailyExcelView: React.FC = () => {
           </div>
         </div>
       </div>
-
-      {report.recentActiveDates.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center gap-2 shadow-2xs">
-          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5 ml-1">
-            <Calendar className="w-3.5 h-3.5 text-indigo-600" />
-            أيام بها شغل مسجل:
-          </span>
-          {report.recentActiveDates.map(d => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setSelectedDate(d)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer ${
-                selectedDate === d
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300'
-              }`}
-            >
-              {d}
-            </button>
-          ))}
-        </div>
-      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs">

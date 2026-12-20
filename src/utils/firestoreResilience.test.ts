@@ -7,6 +7,10 @@ import {
   isQuotaExceededFirestoreError,
   buildFirestoreErrorInfo,
   getFirestoreInitSettings,
+  getFirestoreCircuitState,
+  isFirestoreCircuitOpen,
+  tripFirestoreCircuit,
+  clearFirestoreCircuit,
   hasSeedSentinel,
   markSeedSentinel,
 } from './firestoreResilience';
@@ -66,15 +70,43 @@ test('buildFirestoreErrorInfo produces complete structured diagnostic payload', 
   assert.deepEqual(info.authInfo.providerInfo, []);
 });
 
-test('getFirestoreInitSettings enables long-polling in browser and omits it in Node', () => {
+test('getFirestoreInitSettings enables auto-detect long-polling in browser and omits it in Node', () => {
   const browserSettings = getFirestoreInitSettings(true);
-  assert.equal(browserSettings.experimentalForceLongPolling, true);
-  assert.equal(browserSettings.experimentalLongPollingOptions?.timeoutSeconds, 20);
+  assert.equal(browserSettings.experimentalAutoDetectLongPolling, true);
+  assert.equal(browserSettings.experimentalLongPollingOptions?.timeoutSeconds, 15);
   assert.equal(browserSettings.ignoreUndefinedProperties, true);
 
   const nodeSettings = getFirestoreInitSettings(false);
-  assert.equal('experimentalForceLongPolling' in nodeSettings, false);
+  assert.equal('experimentalAutoDetectLongPolling' in nodeSettings, false);
   assert.equal(nodeSettings.ignoreUndefinedProperties, true);
+});
+
+test('Firestore circuit breaker opens on quota/offline trips and expires cleanly', () => {
+  const store = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+
+  const now = 1_000_000;
+  assert.equal(isFirestoreCircuitOpen(fakeStorage, now), false);
+
+  const quotaState = tripFirestoreCircuit('quota', fakeStorage, now);
+  assert.equal(quotaState.reason, 'quota');
+  assert.equal(isFirestoreCircuitOpen(fakeStorage, now + 60_000), true);
+  assert.equal(getFirestoreCircuitState(fakeStorage, now + 60_000)?.reason, 'quota');
+  // Auto-closes after cooldown elapses
+  assert.equal(isFirestoreCircuitOpen(fakeStorage, quotaState.until + 1), false);
+
+  tripFirestoreCircuit('offline', fakeStorage, now);
+  assert.equal(getFirestoreCircuitState(fakeStorage, now + 1000)?.reason, 'offline');
+  clearFirestoreCircuit(fakeStorage);
+  assert.equal(isFirestoreCircuitOpen(fakeStorage, now + 1000), false);
 });
 
 test('seed sentinel helpers persist and read completion flags safely', () => {

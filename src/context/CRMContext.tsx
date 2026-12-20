@@ -189,7 +189,7 @@ interface CRMContextType {
   reorderTask: (taskId: string, direction: 'up' | 'down') => void;
   getDeadlineStatus: (dueDate: string, dueTime?: string, status?: TaskStatus) => DeadlineStatus;
   startTaskTimer: (taskId: string) => void;
-  pauseTaskTimer: (taskId: string) => void;
+  pauseTaskTimer: (taskId: string, options?: { effectivePausedAt?: number; reason?: 'manual' | 'idle_auto_pause' | 'idle_manual_pause'; idleMinutesExcluded?: number }) => void;
   resumeTaskTimer: (taskId: string) => void;
   stopTaskTimer: (taskId: string, sessionNote?: string, markCompleted?: boolean, customDurationMinutes?: number) => void;
   addManualTimeLog: (taskId: string, entry: Omit<TimeLogEntry, 'id' | 'createdAt'>) => void;
@@ -4651,14 +4651,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  const pauseTaskTimer = (taskId: string) => {
+  const pauseTaskTimer = (
+    taskId: string,
+    options?: { effectivePausedAt?: number; reason?: 'manual' | 'idle_auto_pause' | 'idle_manual_pause'; idleMinutesExcluded?: number }
+  ) => {
     const now = Date.now();
     const target = tasks.find(t => t.id === taskId);
     if (!target) return;
 
-    // Calculate actual active worked time in this segment
+    // Calculate actual active worked time in this segment (optionally excluding idle time)
     const segmentStart = target.timerLastResumedAt || target.timerStartedAt || now;
-    const segmentWorkedMs = target.isTimerRunning ? Math.max(0, now - segmentStart) : 0;
+    const effectiveEnd =
+      options?.effectivePausedAt !== undefined
+        ? Math.min(now, Math.max(segmentStart, options.effectivePausedAt))
+        : now;
+    const segmentWorkedMs = target.isTimerRunning ? Math.max(0, effectiveEnd - segmentStart) : 0;
     const newAccumulatedMs = (target.timerAccumulatedMs || 0) + segmentWorkedMs;
 
     const updated: Task = {
@@ -4687,11 +4694,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }).catch(() => {});
     } catch (e) {}
 
-    logActivity(
-      'task',
-      'إيقاف مؤقت للعمل (Pause)',
-      `قام ${currentUser.name} بإيقاف المؤقت مؤقتاً لمهمة: ${target.title} (تم حفظ ${Math.round(newAccumulatedMs / 60000)} دقيقة عمل فعلية)`
-    );
+    const savedMinutes = Math.round(newAccumulatedMs / 60000);
+    if (options?.reason === 'idle_auto_pause' || options?.reason === 'idle_manual_pause') {
+      const excludedNote =
+        options.idleMinutesExcluded && options.idleMinutesExcluded > 0
+          ? ` — تم استبعاد ${options.idleMinutesExcluded} دقيقة خمول`
+          : '';
+      logActivity(
+        'task',
+        options.reason === 'idle_auto_pause' ? 'إيقاف تلقائي بسبب الخمول (Idle)' : 'إيقاف مؤقت بعد تنبيه الخمول',
+        `تم إيقاف مؤقت ${currentUser.name} لمهمة: ${target.title} (تم حفظ ${savedMinutes} دقيقة عمل فعلية${excludedNote})`
+      );
+    } else {
+      logActivity(
+        'task',
+        'إيقاف مؤقت للعمل (Pause)',
+        `قام ${currentUser.name} بإيقاف المؤقت مؤقتاً لمهمة: ${target.title} (تم حفظ ${savedMinutes} دقيقة عمل فعلية)`
+      );
+    }
   };
 
   const resumeTaskTimer = (taskId: string) => {
