@@ -258,3 +258,91 @@ export function downloadChatAttachment(att: ChatAttachment): void {
     console.warn('[Chat] Download failed:', err);
   }
 }
+
+/**
+ * Formats voice note duration in seconds as m:ss (e.g. 0:07, 1:42).
+ */
+export function formatAudioDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Prepares a recorded audio Blob into a cross-device ChatAttachment:
+ * - Small clips (<= 320KB) stored inline as data URLs so they sync seamlessly everywhere.
+ * - Larger clips (up to 10MB) uploaded to /api/chat/upload.
+ */
+export async function prepareAudioAttachment(blob: Blob, durationSec: number): Promise<ChatAttachment> {
+  if (blob.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error('حجم الرسالة الصوتية أكبر من الحد المسموح (10 ميجابايت)');
+  }
+
+  const rawMime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const ext =
+    rawMime.includes('mp4') || rawMime.includes('aac')
+      ? 'm4a'
+      : rawMime.includes('ogg')
+      ? 'ogg'
+      : rawMime.includes('wav')
+      ? 'wav'
+      : rawMime.includes('mpeg') || rawMime.includes('mp3')
+      ? 'mp3'
+      : 'webm';
+
+  const id = `voice-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const fileName = `voice-note-${Date.now()}.${ext}`;
+  const cleanDuration = Math.max(1, Math.round(durationSec || 1));
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر تجهيز الرسالة الصوتية'));
+    reader.readAsDataURL(blob);
+  });
+
+  if (blob.size <= INLINE_DATA_URL_MAX_BYTES) {
+    return {
+      id,
+      name: fileName,
+      size: formatFileSize(blob.size),
+      type: 'audio',
+      url: dataUrl,
+      mimeType: rawMime,
+      fileSizeBytes: blob.size,
+      durationSec: cleanDuration,
+      storage: 'inline'
+    };
+  }
+
+  const res = await fetch('/api/chat/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fileName,
+      mimeType: rawMime,
+      dataUrl
+    })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || 'فشل رفع الرسالة الصوتية');
+  }
+
+  const data = await res.json();
+  return {
+    id,
+    name: fileName,
+    size: formatFileSize(data.sizeBytes || blob.size),
+    type: 'audio',
+    url: data.url,
+    mimeType: data.mimeType || rawMime,
+    fileSizeBytes: data.sizeBytes || blob.size,
+    durationSec: cleanDuration,
+    storage: 'server'
+  };
+}
+

@@ -637,12 +637,29 @@ export function mergeChatMessages(
         prev.status === 'read' ||
         m.status === 'read' ||
         mergedReadBy.some(id => !isSameUserId(id, m.senderId));
+
+      const prevEditTs = new Date(prev.editedAt || prev.updatedAt || 0).getTime();
+      const nextEditTs = new Date(m.editedAt || m.updatedAt || 0).getTime();
+      const baseWinner =
+        nextEditTs > prevEditTs
+          ? { ...prev, ...m }
+          : prevEditTs > nextEditTs
+          ? { ...m, ...prev }
+          : { ...prev, ...m };
+
+      const anyEdited = Boolean(prev.isEdited || m.isEdited);
+      const latestEditedAt =
+        prev.editedAt && m.editedAt
+          ? (new Date(m.editedAt).getTime() >= new Date(prev.editedAt).getTime() ? m.editedAt : prev.editedAt)
+          : (m.editedAt || prev.editedAt);
+
       map.set(m.id, {
-        ...prev,
-        ...m,
+        ...baseWinner,
+        isEdited: anyEdited || undefined,
+        editedAt: latestEditedAt,
         readBy: mergedReadBy,
         readByDetails: mergedReadDetails,
-        status: isRead ? 'read' : (m.status || prev.status || 'sent'),
+        status: isRead ? 'read' : (baseWinner.status || 'sent'),
         readAt: prev.readAt || m.readAt
       });
     }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 import { isMessageReadByRecipient, getMessageReceiptState } from './chatSecurity';
-import { formatFileSize, getFileCategory, getFileExtension } from './chatFiles';
+import { formatFileSize, formatAudioDuration, getFileCategory, getFileExtension } from './chatFiles';
 
 // Pure logic helper functions for Chat
 export function toggleMessageReaction(
@@ -250,3 +250,12 @@ test('chatFiles helpers format sizes, extract extensions, and classify categorie
   assert.equal(getFileCategory('demo.mp4', 'video/mp4'), 'video');
   assert.equal(getFileCategory('unknown.bin'), 'other');
 });
+
+test('formatAudioDuration formats voice note durations cleanly', () => {
+  assert.equal(formatAudioDuration(0), '0:00');
+  assert.equal(formatAudioDuration(-3), '0:00');
+  assert.equal(formatAudioDuration(7.8), '0:07');
+  assert.equal(formatAudioDuration(65), '1:05');
+  assert.equal(formatAudioDuration(125), '2:05');
+});
+

@@ -48,6 +48,19 @@ export interface CreateSelfChatPayload {
   color?: string;
 }
 
+export interface ChatUnreadNotificationItem {
+  id: string;
+  targetId: string;
+  targetType: 'channel' | 'dm';
+  title: string;
+  senderName: string;
+  senderAvatar?: string;
+  text: string;
+  timestamp: string;
+  unreadCountInTarget: number;
+  isGroup?: boolean;
+}
+
 interface ChatContextType {
   channels: ChatChannel[];
   visibleChannels: ChatChannel[];
@@ -58,6 +71,7 @@ interface ChatContextType {
   activeIsSelfChat: boolean;
   setActiveChat: (id: string, type: 'channel' | 'dm') => void;
   sendMessage: (payload: SendMessagePayload) => Promise<void>;
+  editMessage: (messageId: string, newText: string) => Promise<void>;
   addReaction: (messageId: string, emoji: string) => Promise<void>;
   deleteMessage: (messageId: string) => Promise<void>;
   createChannel: (channel: Omit<ChatChannel, 'createdAt' | 'createdById'>) => void;
@@ -71,7 +85,9 @@ interface ChatContextType {
   clearCurrentChat: () => Promise<void>;
   unreadCount: number;
   unreadPerTarget: Record<string, number>;
+  unreadChatNotifications: ChatUnreadNotificationItem[];
   markAsRead: (targetId: string, type?: 'channel' | 'dm') => void;
+  markAllChatAsRead: () => void;
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
   activeTargetName: string;
@@ -165,6 +181,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [activeChatType, setActiveChatType] = useState<'channel' | 'dm'>('channel');
   const activeChatRef = useRef({ id: activeChatId, type: activeChatType });
   activeChatRef.current = { id: activeChatId, type: activeChatType };
+
+  // Reset active conversation when logged-in / impersonated account switches so Account B never lands in its own self-chat by mistake
+  const prevUserIdRef = useRef<string | undefined>(currentUser?.id);
+  useEffect(() => {
+    const nextUserId = currentUser?.id;
+    if (prevUserIdRef.current && nextUserId && !isSameUserId(prevUserIdRef.current, nextUserId)) {
+      setActiveChatId('general');
+      setActiveChatType('channel');
+    }
+    prevUserIdRef.current = nextUserId;
+  }, [currentUser?.id]);
 
   // Sound preference
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
@@ -278,6 +305,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (incoming.attachments?.length
         ? incoming.attachments[0].type === 'image'
           ? '📷 أرسل صورة'
+          : incoming.attachments[0].type === 'audio'
+          ? '🎤 أرسل رسالة صوتية'
           : `📎 أرسل ملف: ${incoming.attachments[0].name}`
         : 'رسالة جديدة');
 
@@ -464,6 +493,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   m.id === payload.messageId ? { ...m, reactions: payload.reactions } : m
                 )
               );
+            } else if (payload.type === 'CHAT_EDIT' && payload.messageId) {
+              setMessages(prev =>
+                prev.map(m =>
+                  m.id === payload.messageId
+                    ? {
+                        ...m,
+                        text: payload.text,
+                        isEdited: true,
+                        editedAt: payload.editedAt || new Date().toISOString(),
+                        updatedAt: payload.updatedAt || payload.editedAt || new Date().toISOString()
+                      }
+                    : m
+                )
+              );
             } else if (payload.type === 'CHAT_DELETE') {
               if (payload.messageId) deletedMessageIdsRef.current.add(payload.messageId);
               setMessages(prev => prev.filter(m => m.id !== payload.messageId));
@@ -530,12 +573,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('pageshow', handleWakeSync);
     document.addEventListener('visibilitychange', handleWakeSync);
 
-    // Polling fallback every 10s when tab is visible
+    // Polling fallback every 5s when tab is visible (guarantees delivery even if mobile proxy buffers SSE)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void flushPendingOutbox();
       void fetchServerChat(false);
-    }, 10000);
+    }, 5000);
 
     // Firestore real-time listeners (first snapshot primes notifiedIdsRef to avoid old-message notification spam)
     const unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
@@ -700,6 +743,90 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [messages, channels, currentUser, readTargets]);
 
+  // Mark all unread visible chats & DMs as read
+  const markAllChatAsRead = useCallback(() => {
+    if (!currentUser) return;
+    const targetsToClear = new Set<string>();
+    Object.entries(unreadPerTarget).forEach(([targetId, count]) => {
+      if (count > 0) targetsToClear.add(targetId);
+    });
+    targetsToClear.forEach(targetId => {
+      const isChan = channelsRef.current.some(c => c.id === targetId);
+      void markAsRead(targetId, isChan ? 'channel' : 'dm');
+    });
+  }, [currentUser, unreadPerTarget, markAsRead]);
+
+  // Latest unread notification items grouped by conversation for TopNavbar Chat Notifications icon
+  const unreadChatNotifications = useMemo<ChatUnreadNotificationItem[]>(() => {
+    if (!currentUser) return [];
+    const latestByTarget = new Map<string, ChatUnreadNotificationItem>();
+
+    const sortedDesc = [...messages].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+
+    for (const msg of sortedDesc) {
+      if (!msg?.id || msg.isSystem) continue;
+      if (isSameUserId(msg.senderId, currentUser.id)) continue;
+      if (isSelfChatMessage(msg, channels)) continue;
+
+      const isDirectToMe = !msg.channelId && isSameUserId(msg.recipientId, currentUser.id);
+      const targetChannel = msg.channelId ? channels.find(c => c.id === msg.channelId) : undefined;
+      const isVisibleChan = Boolean(
+        msg.channelId && (!targetChannel || isChannelVisibleToUser(targetChannel, currentUser))
+      );
+
+      if (!isDirectToMe && !isVisibleChan) continue;
+
+      const targetId = msg.channelId ? msg.channelId : msg.senderId;
+      const targetType: 'channel' | 'dm' = msg.channelId ? 'channel' : 'dm';
+      const targetUnread =
+        unreadPerTarget[targetId] ||
+        (targetType === 'dm'
+          ? Object.entries(unreadPerTarget).find(([k]) => isSameUserId(k, targetId))?.[1] || 0
+          : 0);
+
+      if (targetUnread <= 0) continue;
+
+      const msgTs = new Date(msg.timestamp).getTime();
+      const targetReadTs = readTargets[targetId] || 0;
+      if (targetReadTs && msgTs <= targetReadTs) continue;
+      if (Array.isArray(msg.readBy) && msg.readBy.some(id => isSameUserId(id, currentUser.id))) continue;
+
+      if (!latestByTarget.has(targetId)) {
+        const previewText =
+          msg.text ||
+          (msg.attachments?.length
+            ? msg.attachments[0].type === 'image'
+              ? '📷 صورة'
+              : msg.attachments[0].type === 'audio'
+              ? '🎤 رسالة صوتية'
+              : `📎 ${msg.attachments[0].name}`
+            : 'رسالة جديدة');
+
+        const senderMember = team.find(m => isSameUserId(m.id, msg.senderId));
+        const title = targetType === 'channel'
+          ? targetChannel?.name || `#${msg.channelId}`
+          : senderMember?.name || msg.senderName || 'عضو الفريق';
+
+        latestByTarget.set(targetId, {
+          id: msg.id,
+          targetId,
+          targetType,
+          title,
+          senderName: senderMember?.name || msg.senderName || 'عضو الفريق',
+          senderAvatar: senderMember?.avatar || msg.senderAvatar,
+          text: previewText,
+          timestamp: msg.timestamp,
+          unreadCountInTarget: targetUnread,
+          isGroup: Boolean(targetChannel?.isGroup)
+        });
+      }
+    }
+
+    return Array.from(latestByTarget.values());
+  }, [messages, channels, currentUser, unreadPerTarget, readTargets, team]);
+
   // Send message
   const sendMessage = useCallback(async ({
     text,
@@ -713,12 +840,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!text.trim() && (!attachments || attachments.length === 0)) return;
     if (!currentUser) return;
 
+    const canonicalRecipientId =
+      !channelId && recipientId
+        ? team.find(m => isSameUserId(m.id, recipientId))?.id || recipientId
+        : recipientId;
+
     const targetChannel = channelId ? channelsRef.current.find(c => c.id === channelId) : undefined;
     const selfFlag = Boolean(
       isSelfChat ||
       targetChannel?.isSelfChat ||
       (channelId && channelId.startsWith('self-')) ||
-      (!channelId && recipientId && isSameUserId(recipientId, currentUser.id))
+      (!channelId && canonicalRecipientId && isSameUserId(canonicalRecipientId, currentUser.id))
     );
 
     // Detect @mentions for targeted notifications
@@ -731,17 +863,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
 
+    const nowIso = new Date().toISOString();
     const newMessage: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       channelId,
-      recipientId,
+      recipientId: canonicalRecipientId,
       senderId: currentUser.id,
       senderName: currentUser.name,
       senderAvatar: currentUser.avatar,
       senderRole: currentUser.role,
       senderDepartment: currentUser.department,
       text: text.trim(),
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
+      updatedAt: nowIso,
       attachments,
       replyTo,
       reactions: [],
@@ -749,7 +883,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isSelfChat: selfFlag || undefined,
       isSystem: isSystem || undefined,
       readBy: [currentUser.id],
-      readByDetails: { [currentUser.id]: new Date().toISOString() },
+      readByDetails: { [currentUser.id]: nowIso },
       status: selfFlag ? 'read' : 'sent'
     };
 
@@ -785,6 +919,49 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('Firestore chat save fallback to local:', e);
     }
   }, [currentUser, soundEnabled, team]);
+
+  // Edit a sent message (sender only, synced via Server SSE + Firestore)
+  const editMessage = useCallback(async (messageId: string, newText: string) => {
+    const cleanText = newText.trim();
+    if (!currentUser || !messageId || !cleanText) return;
+    const targetMsg = messagesRef.current.find(m => m.id === messageId);
+    if (!targetMsg) return;
+    if (!isSameUserId(targetMsg.senderId, currentUser.id)) return;
+
+    const editedAt = new Date().toISOString();
+    const updatedMsg: ChatMessage = {
+      ...targetMsg,
+      text: cleanText,
+      isEdited: true,
+      editedAt,
+      updatedAt: editedAt
+    };
+
+    setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
+
+    fetch('/api/chat/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messageId,
+        text: cleanText,
+        editorId: currentUser.id
+      })
+    })
+      .then(res => {
+        if (!res.ok) pendingOutboxRef.current.push({ kind: 'message', data: updatedMsg });
+      })
+      .catch(err => {
+        console.warn('[Chat] Server edit queued for retry:', err);
+        pendingOutboxRef.current.push({ kind: 'message', data: updatedMsg });
+      });
+
+    try {
+      await saveChatMessageToFirestore(updatedMsg);
+    } catch (e) {
+      console.warn('Firestore chat edit fallback:', e);
+    }
+  }, [currentUser]);
 
   // Add / Toggle reaction (side effects run outside React state updater)
   const addReaction = useCallback(async (messageId: string, emoji: string) => {
@@ -1157,6 +1334,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     activeIsSelfChat,
     setActiveChat,
     sendMessage,
+    editMessage,
     addReaction,
     deleteMessage,
     createChannel,
@@ -1170,7 +1348,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     clearCurrentChat,
     unreadCount,
     unreadPerTarget,
+    unreadChatNotifications,
     markAsRead,
+    markAllChatAsRead,
     soundEnabled,
     setSoundEnabled,
     activeTargetName: activeTargetDetails.name,

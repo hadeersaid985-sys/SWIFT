@@ -545,3 +545,46 @@ test('mergeChatChannels drops deleted group tombstones and keeps newer updatedAt
   assert.equal(grp1?.name, 'الاسم الجديد');
   assert.equal(grp1?.memberIds?.length, 3);
 });
+
+test('mergeChatMessages keeps newest editedAt text and isEdited flag while unioning read receipts', () => {
+  const base: ChatMessage[] = [
+    {
+      id: 'edit-1',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'النسخة المعدلة',
+      timestamp: '2026-12-21T10:00:00.000Z',
+      isEdited: true,
+      editedAt: '2026-12-21T10:05:00.000Z',
+      updatedAt: '2026-12-21T10:05:00.000Z',
+      readBy: [mockEmployeeA.id],
+      status: 'sent'
+    }
+  ];
+  const staleRemoteWithRead: ChatMessage[] = [
+    {
+      id: 'edit-1',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'النص القديم',
+      timestamp: '2026-12-21T10:00:00.000Z',
+      updatedAt: '2026-12-21T10:00:00.000Z',
+      readBy: [mockEmployeeA.id, mockEmployeeB.id],
+      readByDetails: { [mockEmployeeB.id]: '2026-12-21T10:06:00.000Z' },
+      status: 'read'
+    }
+  ];
+
+  const merged = mergeChatMessages(base, staleRemoteWithRead);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].text, 'النسخة المعدلة');
+  assert.equal(merged[0].isEdited, true);
+  assert.equal(merged[0].editedAt, '2026-12-21T10:05:00.000Z');
+  assert.equal(merged[0].status, 'read');
+  assert.ok(merged[0].readBy?.includes(mockEmployeeB.id));
+});
+

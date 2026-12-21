@@ -24,7 +24,8 @@ import {
   Eye,
   Download,
   Upload,
-  Bookmark
+  Bookmark,
+  Edit3
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useCRM } from '../../context/CRMContext';
@@ -40,6 +41,7 @@ import {
 } from '../../utils/chatSecurity';
 import {
   prepareChatAttachment,
+  prepareAudioAttachment,
   getFileCategory,
   getFileCategoryMeta,
   downloadChatAttachment
@@ -51,6 +53,7 @@ import {
   MessageInfoModal,
   ImageLightboxModal
 } from './TeamChatModals';
+import { VoiceNoteRecorder, VoiceNotePlayer } from './VoiceNoteComponents';
 
 const QUICK_EMOJIS = ['👍', '❤️', '🔥', '👏', '🎉', '🚀', '🙌', '💡', '✅', '😂', '💯', '🌸'];
 
@@ -95,7 +98,9 @@ function formatMessagePreview(msg: ChatMessage | null, currentUserId?: string): 
   if (msg.text) return `${prefix}${msg.text}`;
   if (msg.attachments && msg.attachments.length > 0) {
     const att = msg.attachments[0];
-    return `${prefix}${att.type === 'image' ? '📷 صورة' : `📎 ${att.name}`}`;
+    if (att.type === 'image') return `${prefix}📷 صورة`;
+    if (att.type === 'audio') return `${prefix}🎤 رسالة صوتية`;
+    return `${prefix}📎 ${att.name}`;
   }
   return `${prefix}رسالة`;
 }
@@ -110,6 +115,7 @@ export const TeamChatView: React.FC = () => {
     activeIsSelfChat,
     setActiveChat,
     sendMessage,
+    editMessage,
     addReaction,
     deleteMessage,
     createGroup,
@@ -138,6 +144,8 @@ export const TeamChatView: React.FC = () => {
   const [filterType, setFilterType] = useState<'all' | 'groups' | 'dms' | 'me' | 'audit'>('all');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [isUploadingFiles, setIsUploadingFiles] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -185,6 +193,7 @@ export const TeamChatView: React.FC = () => {
     setActiveChat(id, type);
     setIsMobileListVisible(false);
     setReplyingTo(null);
+    setEditingMessage(null);
     setUploadError(null);
   };
 
@@ -193,6 +202,7 @@ export const TeamChatView: React.FC = () => {
     setAdminSupervisorMode(true);
     setIsMobileListVisible(false);
     setReplyingTo(null);
+    setEditingMessage(null);
   };
 
   // Split visible channels into Public Channels, Custom Team Groups, and Private Self-Chats
@@ -286,9 +296,35 @@ export const TeamChatView: React.FC = () => {
     });
   }, [messages, currentUser]);
 
-  // Handle Send
+  // Handle Send or Save Edit
   const handleSend = async () => {
+    if (editingMessage) {
+      const clean = inputText.trim();
+      if (!clean) return;
+      const targetId = editingMessage.id;
+      setEditingMessage(null);
+      setInputText('');
+      setShowEmojiPicker(false);
+      setShowMentionMenu(false);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+      await editMessage(targetId, clean);
+      return;
+    }
+
     if ((!inputText.trim() && pendingAttachments.length === 0) || isUploadingFiles) return;
+
+    const replyPreviewText = replyingTo
+      ? replyingTo.text ||
+        (replyingTo.attachments?.length
+          ? replyingTo.attachments[0].type === 'audio'
+            ? '🎤 رسالة صوتية'
+            : replyingTo.attachments[0].type === 'image'
+            ? '📷 صورة'
+            : '📎 مرفق'
+          : '')
+      : '';
 
     const payload = {
       text: inputText,
@@ -300,7 +336,7 @@ export const TeamChatView: React.FC = () => {
         ? {
             id: replyingTo.id,
             senderName: replyingTo.senderName,
-            text: replyingTo.text || (replyingTo.attachments?.length ? '📎 مرفق' : '')
+            text: replyPreviewText
           }
         : undefined
     };
@@ -320,7 +356,54 @@ export const TeamChatView: React.FC = () => {
     }
   };
 
+  const handleStartEdit = (msg: ChatMessage) => {
+    setReplyingTo(null);
+    setShowAttachMenu(false);
+    setEditingMessage(msg);
+    setInputText(msg.text || '');
+    setTimeout(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 120)}px`;
+      }
+    }, 0);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessage(null);
+    setInputText('');
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+  };
+
+  const handleSendVoiceNote = async (blob: Blob, durationSec: number) => {
+    setUploadError(null);
+    const attachment = await prepareAudioAttachment(blob, durationSec);
+    await sendMessage({
+      text: '',
+      channelId: activeChatType === 'channel' ? activeChatId : undefined,
+      recipientId: activeChatType === 'dm' ? activeChatId : undefined,
+      attachments: [attachment],
+      isSelfChat: activeIsSelfChat,
+      replyTo: replyingTo
+        ? {
+            id: replyingTo.id,
+            senderName: replyingTo.senderName,
+            text: replyingTo.text || (replyingTo.attachments?.length ? '📎 مرفق' : '')
+          }
+        : undefined
+    });
+    setReplyingTo(null);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Escape' && editingMessage) {
+      e.preventDefault();
+      handleCancelEdit();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
@@ -1313,6 +1396,10 @@ export const TeamChatView: React.FC = () => {
                                   const cat = getFileCategory(att.name, att.mimeType);
                                   const meta = getFileCategoryMeta(cat);
 
+                                  if (att.type === 'audio') {
+                                    return <VoiceNotePlayer key={att.id} attachment={att} isMe={isMe} />;
+                                  }
+
                                   if (att.type === 'image') {
                                     return (
                                       <div key={att.id} className="rounded-xl overflow-hidden bg-black/5 relative group/img">
@@ -1375,8 +1462,17 @@ export const TeamChatView: React.FC = () => {
                               </div>
                             )}
 
-                            {/* Footer: Time + WhatsApp Ticks (1 gray check vs 2 blue checks) */}
+                            {/* Footer: Edited tag + Time + WhatsApp Ticks (1 gray check vs 2 blue checks) */}
                             <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 select-none">
+                              {msg.isEdited && (
+                                <span
+                                  data-testid="message-edited-badge"
+                                  className="italic text-[9.5px] text-emerald-800/75 ml-0.5"
+                                  title={msg.editedAt ? `تم التعديل في ${formatTime(msg.editedAt)}` : 'تم تعديل الرسالة'}
+                                >
+                                  تم التعديل
+                                </span>
+                              )}
                               <span dir="ltr">{formatTime(msg.timestamp)}</span>
                               {isMe && (
                                 <button
@@ -1447,6 +1543,19 @@ export const TeamChatView: React.FC = () => {
                               ))}
                             </div>
 
+                            {isMe && !msg.isSystem && !adminSupervisorMode && msg.text && (
+                              <button
+                                type="button"
+                                data-testid={`edit-message-btn-${msg.id}`}
+                                onClick={() => handleStartEdit(msg)}
+                                aria-label="تعديل الرسالة"
+                                className="p-1 bg-white hover:bg-emerald-50 border border-slate-200 text-emerald-700 rounded-lg cursor-pointer"
+                                title="تعديل الرسالة"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
                             {isMe && !activeIsSelfChat && (
                               <button
                                 type="button"
@@ -1491,13 +1600,46 @@ export const TeamChatView: React.FC = () => {
             </div>
           )}
 
+          {/* Editing Message Bar */}
+          {editingMessage && (
+            <div
+              data-testid="editing-message-bar"
+              className="bg-emerald-50 border-t border-emerald-200 px-4 py-2 flex items-center justify-between text-xs shrink-0"
+            >
+              <div className="flex items-center gap-2 min-w-0 border-r-4 border-[#00a884] pr-2.5">
+                <Edit3 className="w-4 h-4 text-[#00a884] shrink-0" />
+                <div className="truncate">
+                  <div className="font-black text-emerald-900">تعديل الرسالة</div>
+                  <div className="text-slate-600 truncate">{editingMessage.text}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                aria-label="إلغاء التعديل"
+                className="p-1 hover:bg-emerald-100 rounded-lg text-emerald-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Replying-to Preview Bar */}
-          {replyingTo && (
+          {replyingTo && !editingMessage && (
             <div className="bg-[#f0f2f5] border-t border-slate-200 px-4 py-2 flex items-center justify-between text-xs shrink-0">
               <div className="flex items-center gap-2 min-w-0 border-r-4 border-[#00a884] pr-2.5">
                 <div className="truncate">
                   <div className="font-bold text-emerald-800">{replyingTo.senderName}</div>
-                  <div className="text-slate-600 truncate">{replyingTo.text || '📎 مرفق'}</div>
+                  <div className="text-slate-600 truncate">
+                    {replyingTo.text ||
+                      (replyingTo.attachments?.length
+                        ? replyingTo.attachments[0].type === 'audio'
+                          ? '🎤 رسالة صوتية'
+                          : replyingTo.attachments[0].type === 'image'
+                          ? '📷 صورة'
+                          : '📎 مرفق'
+                        : '')}
+                  </div>
                 </div>
               </div>
               <button
@@ -1644,65 +1786,84 @@ export const TeamChatView: React.FC = () => {
               />
 
               <div className="flex items-end gap-2">
-                <div className="flex-1 flex items-end gap-1 bg-white border border-slate-200 focus-within:border-emerald-500 rounded-2xl px-2 py-1 shadow-2xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowEmojiPicker(!showEmojiPicker);
-                      setShowAttachMenu(false);
-                    }}
-                    aria-label="إضافة إيموجي"
-                    className={`p-2 rounded-xl cursor-pointer shrink-0 ${
-                      showEmojiPicker ? 'text-amber-500 bg-amber-50' : 'text-slate-500 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Smile className="w-5 h-5" />
-                  </button>
+                {!isRecordingVoice && (
+                  <div className="flex-1 flex items-end gap-1 bg-white border border-slate-200 focus-within:border-emerald-500 rounded-2xl px-2 py-1 shadow-2xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmojiPicker(!showEmojiPicker);
+                        setShowAttachMenu(false);
+                      }}
+                      aria-label="إضافة إيموجي"
+                      className={`p-2 rounded-xl cursor-pointer shrink-0 ${
+                        showEmojiPicker ? 'text-amber-500 bg-amber-50' : 'text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Smile className="w-5 h-5" />
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(!showAttachMenu);
-                      setShowEmojiPicker(false);
-                    }}
-                    aria-label="إرفاق ملف أو صورة"
-                    className={`p-2 rounded-xl cursor-pointer shrink-0 ${
-                      showAttachMenu ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:bg-slate-100'
-                    }`}
-                    title="إرسال صورة أو ملف"
-                  >
-                    <Paperclip className="w-5 h-5" />
-                  </button>
+                    {!editingMessage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAttachMenu(!showAttachMenu);
+                          setShowEmojiPicker(false);
+                        }}
+                        aria-label="إرفاق ملف أو صورة"
+                        className={`p-2 rounded-xl cursor-pointer shrink-0 ${
+                          showAttachMenu ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:bg-slate-100'
+                        }`}
+                        title="إرسال صورة أو ملف"
+                      >
+                        <Paperclip className="w-5 h-5" />
+                      </button>
+                    )}
 
-                  <textarea
-                    ref={textareaRef}
-                    rows={1}
-                    placeholder={
-                      activeIsSelfChat
-                        ? 'اكتب ملاحظة لنفسك أو أرفق ملفاً...'
-                        : `اكتب رسالة إلى ${activeTargetName}...`
-                    }
-                    value={inputText}
-                    onChange={handleInputChange}
-                    onKeyDown={handleKeyDown}
-                    className="flex-1 bg-transparent border-0 outline-none resize-none text-xs sm:text-sm py-2 px-1 max-h-32 text-slate-900 placeholder:text-slate-400"
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      placeholder={
+                        editingMessage
+                          ? 'عدّل نص الرسالة...'
+                          : activeIsSelfChat
+                          ? 'اكتب ملاحظة لنفسك أو أرفق ملفاً...'
+                          : `اكتب رسالة إلى ${activeTargetName}...`
+                      }
+                      value={inputText}
+                      onChange={handleInputChange}
+                      onKeyDown={handleKeyDown}
+                      className="flex-1 bg-transparent border-0 outline-none resize-none text-xs sm:text-sm py-2 px-1 max-h-32 text-slate-900 placeholder:text-slate-400"
+                    />
+                  </div>
+                )}
+
+                {!editingMessage && (isRecordingVoice || (!inputText.trim() && pendingAttachments.length === 0)) ? (
+                  <VoiceNoteRecorder
+                    onSendAudio={handleSendVoiceNote}
+                    onError={msg => setUploadError(msg)}
+                    disabled={isUploadingFiles}
+                    onRecordingStateChange={setIsRecordingVoice}
                   />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleSend}
-                  disabled={(!inputText.trim() && pendingAttachments.length === 0) || isUploadingFiles}
-                  aria-label="إرسال الرسالة"
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 cursor-pointer shadow-xs ${
-                    (inputText.trim() || pendingAttachments.length > 0) && !isUploadingFiles
-                      ? 'bg-[#00a884] hover:bg-[#008f70] text-white'
-                      : 'bg-slate-300 text-white cursor-not-allowed'
-                  }`}
-                  title="إرسال (Enter)"
-                >
-                  <Send className="w-5 h-5 rotate-180" />
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSend}
+                    disabled={
+                      editingMessage
+                        ? !inputText.trim()
+                        : (!inputText.trim() && pendingAttachments.length === 0) || isUploadingFiles
+                    }
+                    aria-label={editingMessage ? 'حفظ التعديل' : 'إرسال الرسالة'}
+                    className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 cursor-pointer shadow-xs ${
+                      (editingMessage ? Boolean(inputText.trim()) : (inputText.trim() || pendingAttachments.length > 0) && !isUploadingFiles)
+                        ? 'bg-[#00a884] hover:bg-[#008f70] text-white'
+                        : 'bg-slate-300 text-white cursor-not-allowed'
+                    }`}
+                    title={editingMessage ? 'حفظ التعديل (Enter)' : 'إرسال (Enter)'}
+                  >
+                    {editingMessage ? <Check className="w-5 h-5 stroke-[2.6]" /> : <Send className="w-5 h-5 rotate-180" />}
+                  </button>
+                )}
               </div>
             </div>
           )}

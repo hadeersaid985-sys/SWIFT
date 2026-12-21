@@ -6,6 +6,7 @@ import { sanitizeTaskIntegrity, mergeTaskIntegrity, mergeTasksListIntegrity } fr
 import { buildPublicClientPortalPayload, isValidPortalShareToken } from './src/utils/crmPowerFeatures.ts';
 import { deduplicateTeamEmployeeCodes } from './src/utils/userIdentity.ts';
 import { createDefaultSeoExcelTemplate } from './src/utils/seoExcelUtils.ts';
+import { mergeChatMessages, mergeChatChannels } from './src/utils/chatSecurity.ts';
 
 async function startServer() {
   const app = express();
@@ -140,14 +141,31 @@ async function startServer() {
             parsed.team = Array.from(currentTeamMap.values()).filter((m: any) => !delIds.has(m.id) && m.id !== 'user-1793097751331');
           }
 
-          if (Array.isArray(latestParsed.chatMessages) && latestParsed.chatMessages.length > 0) {
-            const currentChatMap = new Map<string, any>((parsed.chatMessages || []).map((m: any) => [m.id, m]));
-            latestParsed.chatMessages.forEach((m: any) => {
-              if (!currentChatMap.has(m.id)) {
-                currentChatMap.set(m.id, m);
-              }
-            });
-            parsed.chatMessages = Array.from(currentChatMap.values());
+          const delChatMsgIds = new Set<string>([
+            ...(Array.isArray(parsed.deletedChatMessageIds) ? parsed.deletedChatMessageIds : []),
+            ...(Array.isArray(latestParsed.deletedChatMessageIds) ? latestParsed.deletedChatMessageIds : [])
+          ]);
+          parsed.chatMessages = mergeChatMessages(
+            Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
+            Array.isArray(latestParsed.chatMessages) ? latestParsed.chatMessages : [],
+            { deletedIds: delChatMsgIds }
+          );
+          if (delChatMsgIds.size > 0) {
+            parsed.deletedChatMessageIds = Array.from(delChatMsgIds);
+          }
+
+          const delChatChanIds = new Set<string>([
+            ...(Array.isArray(parsed.deletedChatChannelIds) ? parsed.deletedChatChannelIds : []),
+            ...(Array.isArray(latestParsed.deletedChatChannelIds) ? latestParsed.deletedChatChannelIds : [])
+          ]);
+          parsed.chatChannels = mergeChatChannels(
+            [],
+            Array.isArray(parsed.chatChannels) ? parsed.chatChannels : [],
+            Array.isArray(latestParsed.chatChannels) ? latestParsed.chatChannels : [],
+            delChatChanIds
+          );
+          if (delChatChanIds.size > 0) {
+            parsed.deletedChatChannelIds = Array.from(delChatChanIds);
           }
 
           if (Array.isArray(latestParsed.attendanceRecords) && latestParsed.attendanceRecords.length > 0) {
@@ -1405,7 +1423,7 @@ async function startServer() {
         : safeFile;
       res.set('Cache-Control', 'public, max-age=86400');
       const ext = path.extname(safeFile).toLowerCase();
-      const inlineExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.pdf']);
+      const inlineExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.pdf', '.webm', '.ogg', '.mp3', '.m4a', '.wav', '.aac']);
       if (inlineExts.has(ext) && req.query.download !== '1') {
         res.set('Content-Disposition', `inline; filename="${encodeURIComponent(downloadName)}"`);
       } else {
@@ -1508,10 +1526,16 @@ async function startServer() {
         (message.channelId && String(message.channelId).startsWith('self-'))
       );
 
-      // Ensure status and readBy defaults
+      // Ensure status, updatedAt, and readBy defaults
+      const nowIso = new Date().toISOString();
       message.status = isSelf ? 'read' : (message.status || 'sent');
+      message.updatedAt = message.updatedAt || nowIso;
       if (!Array.isArray(message.readBy) || message.readBy.length === 0) {
         message.readBy = [message.senderId];
+      }
+
+      if (Array.isArray(current.deletedChatMessageIds)) {
+        current.deletedChatMessageIds = current.deletedChatMessageIds.filter((id: string) => id !== message.id);
       }
 
       // Avoid duplicates
@@ -1632,6 +1656,51 @@ async function startServer() {
       return res.json({ success: true, messageId, reactions });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to update reaction' });
+    }
+  });
+
+  // Edit a sent chat message (sender only) with instant SSE broadcast
+  app.post('/api/chat/edit', (req, res) => {
+    try {
+      const { messageId, text, editorId } = req.body || {};
+      const cleanText = typeof text === 'string' ? text.trim() : '';
+      if (!messageId || !cleanText || !editorId) {
+        return res.status(400).json({ error: 'messageId, text, and editorId are required' });
+      }
+
+      const current = readCurrentData();
+      const messages: any[] = Array.isArray(current.chatMessages) ? current.chatMessages : [];
+      const msg = messages.find((m: any) => m.id === messageId);
+      if (!msg) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+      if (!isSameUserId(msg.senderId, editorId)) {
+        return res.status(403).json({ error: 'Only the message sender can edit this message' });
+      }
+
+      const editedAt = new Date().toISOString();
+      msg.text = cleanText;
+      msg.isEdited = true;
+      msg.editedAt = editedAt;
+      msg.updatedAt = editedAt;
+
+      current.chatMessages = messages;
+      saveData(current);
+      console.log(`[SWIFTMYND] Chat message edited: "${messageId}" by "${editorId}"`);
+
+      broadcastLiveSync({
+        type: 'CHAT_EDIT',
+        messageId,
+        text: cleanText,
+        isEdited: true,
+        editedAt,
+        updatedAt: editedAt
+      });
+
+      return res.json({ success: true, message: msg });
+    } catch (err: any) {
+      console.error('Error editing chat message:', err);
+      return res.status(500).json({ error: 'Failed to edit message' });
     }
   });
 

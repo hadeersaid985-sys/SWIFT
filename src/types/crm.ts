@@ -677,10 +677,11 @@ export interface ChatAttachment {
   id: string;
   name: string;
   size: string;
-  type: 'image' | 'file';
+  type: 'image' | 'file' | 'audio';
   url: string;
   mimeType?: string;
   fileSizeBytes?: number;
+  durationSec?: number;
   storage?: 'inline' | 'server';
 }
 
@@ -716,6 +717,9 @@ export interface ChatMessage {
   mentionedUserIds?: string[]; // user IDs mentioned in message
   status?: 'sent' | 'delivered' | 'read';
   readAt?: string; // ISO string when first read by recipient
+  isEdited?: boolean;
+  editedAt?: string; // ISO string when message text was last edited
+  updatedAt?: string; // ISO string for cross-device merge ordering
 }
 
 export interface ChatChannel {

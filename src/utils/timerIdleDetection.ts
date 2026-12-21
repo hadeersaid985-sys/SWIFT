@@ -14,7 +14,7 @@ export interface TimerIdleConfig {
 }
 
 export const DEFAULT_IDLE_CONFIG: TimerIdleConfig = {
-  enabled: true,
+  enabled: false,
   warnAfterMinutes: 10,
   autoPauseAfterSeconds: 60,
   excludeIdleTimeOnAutoPause: true,

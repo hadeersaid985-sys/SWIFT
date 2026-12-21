@@ -48,6 +48,7 @@ import {
 import { useCRM } from '../context/CRMContext';
 import { useChat } from '../context/ChatContext';
 import { SwiftMyndLogo } from './common/SwiftMyndLogo';
+import { ChatNotificationsMenu } from './chat/ChatNotificationsMenu';
 import { QuickAttendanceWidget } from './attendance/QuickAttendanceWidget';
 import { SystemClockWidget } from './common/SystemClockWidget';
 import { WeeklyExecutiveModal } from './reports/WeeklyExecutiveModal';
@@ -70,7 +71,6 @@ interface TopNavbarProps {
 }
 
 export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout, onToggleMobileMenu }) => {
-  const { unreadCount: unreadChatCount } = useChat();
   const {
     activeTab,
     setActiveTab,
@@ -809,23 +809,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
           </button>
         )}
 
-        {/* Team Chat Quick Button - Hidden on mobile as it is already in the mobile bottom bar */}
-        <button
-          onClick={() => setActiveTab('chat')}
-          className={`hidden md:flex p-1.5 rounded-lg transition-colors cursor-pointer relative shrink-0 ${
-            activeTab === 'chat'
-              ? 'text-blue-600 bg-blue-50 font-bold'
-              : 'text-slate-500 hover:text-blue-600 hover:bg-slate-100'
-          }`}
-          title="دردشة وتواصل فريق العمل (Team Chat)"
-        >
-          <MessagesSquare className="w-4 h-4" />
-          {unreadChatCount > 0 && (
-            <span className="min-w-4 h-4 px-1 bg-rose-600 text-white rounded-full absolute -top-1 -right-1 text-[9px] font-black flex items-center justify-center animate-pulse">
-              {unreadChatCount}
-            </span>
-          )}
-        </button>
+        {/* Dedicated Chat Notifications Icon & Popover (visible on desktop & mobile) */}
+        <ChatNotificationsMenu />
 
         {/* Quick Audio Mute/Unmute */}
         <button

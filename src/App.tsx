@@ -44,7 +44,6 @@ import { GlobalLiveNotification } from './components/common/GlobalLiveNotificati
 import { NotificationPermissionBanner } from './components/common/NotificationPermissionBanner';
 import { MeetingAlarmModal } from './components/meetings/MeetingAlarmModal';
 import { LeadFollowUpAlarmModal } from './components/leads/LeadFollowUpAlarmModal';
-import { TimerIdleAlertModal } from './components/tasks/TimerIdleAlertModal';
 import { PublicClientPortalView } from './components/clients/PublicClientPortalView';
 import { ShieldAlert, ArrowLeft, UserCheck, KeyRound, LogIn, LogOut, BellRing, Sparkles } from 'lucide-react';
 
@@ -454,9 +453,6 @@ const AppContent: React.FC = () => {
 
       {/* Lead Follow-up Alarm Modal (Alerts Sales & Admin 3 times per day on contact dates with sound & popup) */}
       <LeadFollowUpAlarmModal />
-
-      {/* Transparent Timer Idle Detection & Auto-Pause Modal */}
-      <TimerIdleAlertModal />
     </div>
   );
 };

@@ -12,7 +12,7 @@ import {
 
 test('normalizeIdleConfig clamps invalid thresholds and keeps defaults', () => {
   const clean = normalizeIdleConfig({ warnAfterMinutes: -5, autoPauseAfterSeconds: 9999 });
-  assert.equal(clean.enabled, true);
+  assert.equal(clean.enabled, false);
   assert.equal(clean.warnAfterMinutes, 1);
   assert.equal(clean.autoPauseAfterSeconds, 300);
 
@@ -22,7 +22,7 @@ test('normalizeIdleConfig clamps invalid thresholds and keeps defaults', () => {
 
 test('evaluateIdleState transitions cleanly from active -> warning -> auto_pause', () => {
   const start = 1_000_000;
-  const cfg = { ...DEFAULT_IDLE_CONFIG, warnAfterMinutes: 10, autoPauseAfterSeconds: 60 };
+  const cfg = { ...DEFAULT_IDLE_CONFIG, enabled: true, warnAfterMinutes: 10, autoPauseAfterSeconds: 60 };
 
   assert.equal(
     evaluateIdleState({ hasActiveTimer: false, lastActivityAt: start, now: start + 999_999, config: cfg }).status,
