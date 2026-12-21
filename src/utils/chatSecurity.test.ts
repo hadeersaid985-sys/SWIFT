@@ -11,7 +11,9 @@ import {
   canUserManageGroup,
   computeUnreadCounts,
   getUnreadCountForMember,
-  getLastMessageForTarget
+  getLastMessageForTarget,
+  mergeChatChannels,
+  mergeChatMessages
 } from './chatSecurity';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 
@@ -423,4 +425,123 @@ test('computeUnreadCounts honors readBy, readTargets, group visibility, and excl
     currentUserId: mockEmployeeA.id
   });
   assert.equal(latestDm?.id, 'u2');
+});
+
+test('mergeChatMessages unions readBy/readByDetails, never regresses read status, and drops tombstoned deletions', () => {
+  const local: ChatMessage[] = [
+    {
+      id: 'sync-1',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'hello',
+      timestamp: '2026-12-21T10:00:00.000Z',
+      readBy: [mockEmployeeA.id, mockEmployeeB.id],
+      readByDetails: { [mockEmployeeB.id]: '2026-12-21T10:01:00.000Z' },
+      status: 'read'
+    },
+    {
+      id: 'sync-deleted',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'should vanish',
+      timestamp: '2026-12-21T10:02:00.000Z'
+    }
+  ];
+
+  // Stale server/remote snapshot says sync-1 is still 'sent' with only sender in readBy, and includes deleted message
+  const remote: ChatMessage[] = [
+    {
+      id: 'sync-1',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'hello',
+      timestamp: '2026-12-21T10:00:00.000Z',
+      readBy: [mockEmployeeA.id],
+      status: 'sent'
+    },
+    {
+      id: 'sync-deleted',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeB.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'should vanish',
+      timestamp: '2026-12-21T10:02:00.000Z'
+    },
+    {
+      id: 'sync-2',
+      senderId: mockEmployeeB.id,
+      recipientId: mockEmployeeA.id,
+      senderName: mockEmployeeB.name,
+      senderAvatar: '',
+      text: 'reply from mobile',
+      timestamp: '2026-12-21T10:03:00.000Z',
+      readBy: [mockEmployeeB.id],
+      status: 'sent'
+    }
+  ];
+
+  const merged = mergeChatMessages(local, remote, {
+    deletedIds: new Set(['sync-deleted'])
+  });
+
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 'sync-1');
+  assert.equal(merged[0].status, 'read'); // NEVER regressed to 'sent'
+  assert.ok(merged[0].readBy?.includes(mockEmployeeB.id));
+  assert.equal(merged[0].readByDetails?.[mockEmployeeB.id], '2026-12-21T10:01:00.000Z');
+  assert.equal(merged[1].id, 'sync-2');
+  assert.equal(merged[1].status, 'sent');
+});
+
+test('mergeChatChannels drops deleted group tombstones and keeps newer updatedAt version', () => {
+  const defaults: ChatChannel[] = [
+    { id: 'general', name: 'العامة', description: '', icon: 'hash', createdAt: '2026-10-01T00:00:00.000Z' }
+  ];
+  const local: ChatChannel[] = [
+    {
+      id: 'grp-1',
+      name: 'الاسم القديم',
+      description: '',
+      icon: 'users',
+      isGroup: true,
+      memberIds: [mockAdmin.id, mockEmployeeA.id],
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z'
+    },
+    {
+      id: 'grp-deleted',
+      name: 'محذوف',
+      description: '',
+      icon: 'users',
+      isGroup: true,
+      memberIds: [mockAdmin.id],
+      createdAt: '2026-12-01T10:00:00.000Z'
+    }
+  ];
+  const remote: ChatChannel[] = [
+    {
+      id: 'grp-1',
+      name: 'الاسم الجديد',
+      description: 'محدث',
+      icon: 'users',
+      isGroup: true,
+      memberIds: [mockAdmin.id, mockEmployeeA.id, mockEmployeeB.id],
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z'
+    }
+  ];
+
+  const merged = mergeChatChannels(defaults, local, remote, new Set(['grp-deleted']));
+  assert.equal(merged.length, 2);
+  assert.ok(!merged.some(c => c.id === 'grp-deleted'));
+  const grp1 = merged.find(c => c.id === 'grp-1');
+  assert.equal(grp1?.name, 'الاسم الجديد');
+  assert.equal(grp1?.memberIds?.length, 3);
 });

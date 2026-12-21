@@ -16,7 +16,9 @@ import {
   isSameUserId,
   isChannelVisibleToUser,
   isSelfChatMessage,
-  computeUnreadCounts
+  computeUnreadCounts,
+  mergeChatChannels,
+  mergeChatMessages
 } from '../utils/chatSecurity';
 import { triggerUniversalNotification, playAudioNotification } from '../utils/notificationSystem';
 import { useCRM } from './CRMContext';
@@ -106,64 +108,6 @@ const playTone = () => {
   playAudioNotification('chat');
 };
 
-function mergeChannelsLists(base: ChatChannel[], incoming: ChatChannel[]): ChatChannel[] {
-  const map = new Map<string, ChatChannel>();
-  INITIAL_CHAT_CHANNELS.forEach(c => map.set(c.id, c));
-  base.forEach(c => {
-    if (c && c.id) map.set(c.id, c);
-  });
-  incoming.forEach(c => {
-    if (!c || !c.id) return;
-    const prev = map.get(c.id);
-    if (!prev) {
-      map.set(c.id, c);
-    } else {
-      const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
-      const nextTs = new Date(c.updatedAt || c.createdAt || 0).getTime();
-      map.set(c.id, nextTs >= prevTs ? { ...prev, ...c } : { ...c, ...prev });
-    }
-  });
-  return Array.from(map.values());
-}
-
-function mergeMessagesLists(base: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  const map = new Map<string, ChatMessage>();
-  base.forEach(m => {
-    if (m?.id && !isDemoMessage(m.id)) map.set(m.id, m);
-  });
-  incoming.forEach(m => {
-    if (!m?.id || isDemoMessage(m.id)) return;
-    const prev = map.get(m.id);
-    if (!prev) {
-      map.set(m.id, m);
-    } else {
-      // Union readBy so read receipts NEVER regress
-      const mergedReadBy: string[] = [];
-      [...(prev.readBy || []), ...(m.readBy || [])].forEach(id => {
-        if (id && !mergedReadBy.some(existing => isSameUserId(existing, id))) {
-          mergedReadBy.push(id);
-        }
-      });
-      const mergedReadDetails = {
-        ...(prev.readByDetails || {}),
-        ...(m.readByDetails || {})
-      };
-      const isRead = prev.status === 'read' || m.status === 'read' || mergedReadBy.some(id => !isSameUserId(id, m.senderId));
-      map.set(m.id, {
-        ...prev,
-        ...m,
-        readBy: mergedReadBy,
-        readByDetails: mergedReadDetails,
-        status: isRead ? 'read' : (m.status || prev.status || 'sent'),
-        readAt: prev.readAt || m.readAt
-      });
-    }
-  });
-  return Array.from(map.values()).sort(
-    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-  );
-}
-
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUser, isAuthenticated, team, activeTab } = useCRM();
   const currentUserRef = useRef(currentUser);
@@ -171,9 +115,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
-  // Track already-notified message IDs and initial load priming
+  // Track already-notified message IDs, initial load priming, and deletion tombstones
   const notifiedIdsRef = useRef<Set<string>>(new Set());
   const isPrimedRef = useRef<boolean>(false);
+  const hasReceivedFirestoreMessagesRef = useRef<boolean>(false);
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const deletedChannelIdsRef = useRef<Set<string>>(new Set());
+  const pendingOutboxRef = useRef<Array<{ kind: 'message'; data: ChatMessage } | { kind: 'channel'; data: ChatChannel }>>([]);
 
   // Channels state (default public channels + synced custom groups + self-chat channels)
   const [channels, setChannels] = useState<ChatChannel[]>(() => {
@@ -182,7 +130,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return mergeChannelsLists(INITIAL_CHAT_CHANNELS, parsed);
+          return mergeChatChannels(INITIAL_CHAT_CHANNELS, INITIAL_CHAT_CHANNELS, parsed);
         }
       }
     } catch {}
@@ -208,6 +156,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {}
     return [];
   });
+
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   // Active chat selection
   const [activeChatId, setActiveChatId] = useState<string>('general');
@@ -248,6 +199,32 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch {}
     setReadTargets({});
+  }, [currentUser?.id]);
+
+  // Multi-tab sync for readTargets on same browser
+  useEffect(() => {
+    if (!currentUser?.id || typeof window === 'undefined') return;
+    const key = `${READ_TARGETS_PREFIX}${currentUser.id}`;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === key && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed && typeof parsed === 'object') {
+            setReadTargets(prev => {
+              const merged = { ...prev };
+              for (const [k, v] of Object.entries(parsed)) {
+                if (typeof v === 'number' && v > (merged[k] || 0)) {
+                  merged[k] = v;
+                }
+              }
+              return merged;
+            });
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
   }, [currentUser?.id]);
 
   // Helper to notify user about newly arrived message (deduplicated across SSE/Poll/Firestore)
@@ -330,139 +307,263 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Real-time synchronization with Server SSE & Firestore (Dual-Engine Live Sync)
+  // Real-time synchronization with Server SSE & Firestore (Dual-Engine Live Sync + Mobile Wake-up Reconnect)
   useEffect(() => {
     if (!isAuthenticated || !currentUser?.id) return;
+    let disposed = false;
     isPrimedRef.current = false;
+    hasReceivedFirestoreMessagesRef.current = false;
 
     purgeDemoChatMessagesFromFirestore();
     try {
       localStorage.removeItem('swiftmynd_team_chat_messages_v1');
     } catch {}
 
+    const mergeSafeMessages = (prev: ChatMessage[], incoming: ChatMessage[]) =>
+      mergeChatMessages(prev, incoming, {
+        deletedIds: deletedMessageIdsRef.current,
+        excludeId: isDemoMessage
+      });
+
+    const mergeSafeChannels = (prev: ChatChannel[], incoming: ChatChannel[]) =>
+      mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, incoming, deletedChannelIdsRef.current);
+
+    const flushPendingOutbox = async () => {
+      if (pendingOutboxRef.current.length === 0) return;
+      const queue = [...pendingOutboxRef.current];
+      pendingOutboxRef.current = [];
+      for (const item of queue) {
+        if (disposed) return;
+        try {
+          const url = item.kind === 'message' ? '/api/chat' : '/api/chat/channels';
+          const body = item.kind === 'message' ? { message: item.data } : { channel: item.data };
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (!res.ok) pendingOutboxRef.current.push(item);
+        } catch {
+          pendingOutboxRef.current.push(item);
+        }
+      }
+    };
+
     const fetchServerChat = async (isInitial = false) => {
       try {
         const res = await fetch('/api/chat', { cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.channels) && data.channels.length > 0) {
-            setChannels(prev => mergeChannelsLists(prev, data.channels));
+        if (!res.ok || disposed) return;
+        const data = await res.json();
+        if (disposed) return;
+
+        if (Array.isArray(data.deletedMessageIds)) {
+          data.deletedMessageIds.forEach((id: string) => {
+            if (id) deletedMessageIdsRef.current.add(id);
+          });
+        }
+        if (Array.isArray(data.deletedChannelIds)) {
+          data.deletedChannelIds.forEach((id: string) => {
+            if (id) deletedChannelIdsRef.current.add(id);
+          });
+        }
+
+        if (Array.isArray(data.channels)) {
+          setChannels(prev => mergeSafeChannels(prev, data.channels));
+        }
+        if (Array.isArray(data.messages)) {
+          if (isInitial) {
+            data.messages.forEach((m: any) => {
+              if (m?.id) notifiedIdsRef.current.add(m.id);
+            });
+          } else {
+            data.messages.forEach((m: any) => {
+              if (m?.id && !deletedMessageIdsRef.current.has(m.id)) {
+                maybeNotifyIncoming(m);
+              }
+            });
           }
-          if (Array.isArray(data.messages)) {
-            if (isInitial) {
-              data.messages.forEach((m: any) => {
-                if (m?.id) notifiedIdsRef.current.add(m.id);
-              });
-            } else {
-              data.messages.forEach((m: any) => maybeNotifyIncoming(m));
-            }
-            setMessages(prev => mergeMessagesLists(prev, data.messages));
-          }
+          setMessages(prev => mergeSafeMessages(prev, data.messages));
         }
       } catch (err) {
-        console.warn('[Chat] Initial fetch notice:', err);
+        console.warn('[Chat] Server fetch notice:', err);
       } finally {
-        if (isInitial) {
+        if (isInitial && !disposed) {
           setTimeout(() => {
-            isPrimedRef.current = true;
+            if (!disposed) isPrimedRef.current = true;
           }, 800);
         }
       }
     };
-    fetchServerChat(true);
+    void fetchServerChat(true);
 
-    // SSE stream for 0ms cross-device delivery
+    // SSE stream with automatic reconnect on mobile network switch / sleep
     let eventSource: EventSource | null = null;
-    try {
-      eventSource = new EventSource('/api/live-sync');
-      eventSource.onmessage = event => {
-        try {
-          const payload = JSON.parse(event.data);
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-          if (payload.type === 'CHAT_MESSAGE' && payload.message) {
-            const incoming: ChatMessage = payload.message;
-            if (isDemoMessage(incoming.id)) return;
-            setMessages(prev => mergeMessagesLists(prev, [incoming]));
-            maybeNotifyIncoming(incoming);
-          } else if (payload.type === 'CHAT_CHANNEL_MUTATION') {
-            if (payload.action === 'delete' && payload.channelId) {
-              setChannels(prev => prev.filter(c => c.id !== payload.channelId));
-              setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
-              if (activeChatRef.current.type === 'channel' && activeChatRef.current.id === payload.channelId) {
-                setActiveChatId('general');
-                setActiveChatType('channel');
-              }
-            } else if (payload.channel && payload.channel.id) {
-              setChannels(prev => mergeChannelsLists(prev, [payload.channel]));
-            }
-          } else if (payload.type === 'CHAT_MESSAGES_READ') {
-            const updatedIds = new Set<string>(payload.messageIds || []);
-            const readerId = payload.readerId;
-            const readAt = payload.readAt || new Date().toISOString();
-            setMessages(prev => {
-              let changed = false;
-              const next = prev.map(m => {
-                if (updatedIds.has(m.id)) {
-                  const currentReadBy = m.readBy || [];
-                  if (!currentReadBy.some(u => isSameUserId(u, readerId))) {
-                    changed = true;
-                    return {
-                      ...m,
-                      readBy: [...currentReadBy, readerId],
-                      readByDetails: { ...(m.readByDetails || {}), [readerId]: readAt },
-                      status: 'read' as const,
-                      readAt: m.readAt || readAt
-                    };
-                  }
-                }
-                return m;
-              });
-              return changed ? next : prev;
-            });
-          } else if (payload.type === 'CHAT_REACTION') {
-            setMessages(prev =>
-              prev.map(m =>
-                m.id === payload.messageId ? { ...m, reactions: payload.reactions } : m
-              )
-            );
-          } else if (payload.type === 'CHAT_DELETE') {
-            setMessages(prev => prev.filter(m => m.id !== payload.messageId));
-          } else if (payload.type === 'CHAT_CLEAR') {
-            if (payload.channelId) {
-              setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
-            } else {
-              setMessages(prev => prev.filter(m => isSelfChatMessage(m, channelsRef.current)));
-            }
-          }
+    const connectSSE = () => {
+      if (disposed) return;
+      if (eventSource) {
+        try {
+          eventSource.close();
         } catch {}
-      };
-    } catch (e) {
-      console.warn('[Chat] EventSource SSE connection notice:', e);
-    }
+        eventSource = null;
+      }
+      try {
+        const es = new EventSource('/api/live-sync');
+        eventSource = es;
+        es.onmessage = event => {
+          try {
+            const payload = JSON.parse(event.data);
+
+            if (payload.type === 'CHAT_MESSAGE' && payload.message) {
+              const incoming: ChatMessage = payload.message;
+              if (isDemoMessage(incoming.id)) return;
+              deletedMessageIdsRef.current.delete(incoming.id);
+              setMessages(prev => mergeSafeMessages(prev, [incoming]));
+              maybeNotifyIncoming(incoming);
+            } else if (payload.type === 'CHAT_CHANNEL_MUTATION') {
+              if (payload.action === 'delete' && payload.channelId) {
+                deletedChannelIdsRef.current.add(payload.channelId);
+                setChannels(prev => prev.filter(c => c.id !== payload.channelId));
+                setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
+                if (activeChatRef.current.type === 'channel' && activeChatRef.current.id === payload.channelId) {
+                  setActiveChatId('general');
+                  setActiveChatType('channel');
+                }
+              } else if (payload.channel && payload.channel.id) {
+                deletedChannelIdsRef.current.delete(payload.channel.id);
+                setChannels(prev => mergeSafeChannels(prev, [payload.channel]));
+              }
+            } else if (payload.type === 'CHAT_MESSAGES_READ') {
+              const updatedIds = new Set<string>(payload.messageIds || []);
+              const readerId = payload.readerId;
+              const readAt = payload.readAt || new Date().toISOString();
+              setMessages(prev => {
+                let changed = false;
+                const next = prev.map(m => {
+                  if (updatedIds.has(m.id)) {
+                    const currentReadBy = m.readBy || [];
+                    if (!currentReadBy.some(u => isSameUserId(u, readerId))) {
+                      changed = true;
+                      return {
+                        ...m,
+                        readBy: [...currentReadBy, readerId],
+                        readByDetails: { ...(m.readByDetails || {}), [readerId]: readAt },
+                        status: 'read' as const,
+                        readAt: m.readAt || readAt
+                      };
+                    }
+                  }
+                  return m;
+                });
+                return changed ? next : prev;
+              });
+            } else if (payload.type === 'CHAT_REACTION') {
+              setMessages(prev =>
+                prev.map(m =>
+                  m.id === payload.messageId ? { ...m, reactions: payload.reactions } : m
+                )
+              );
+            } else if (payload.type === 'CHAT_DELETE') {
+              if (payload.messageId) deletedMessageIdsRef.current.add(payload.messageId);
+              setMessages(prev => prev.filter(m => m.id !== payload.messageId));
+            } else if (payload.type === 'CHAT_CLEAR') {
+              if (Array.isArray(payload.removedIds)) {
+                payload.removedIds.forEach((id: string) => {
+                  if (id) deletedMessageIdsRef.current.add(id);
+                });
+              }
+              if (payload.channelId) {
+                setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
+              } else if (payload.directPairKey) {
+                const [id1, id2] = String(payload.directPairKey).split('__');
+                setMessages(prev =>
+                  prev.filter(m => {
+                    if (m.channelId) return true;
+                    return !(
+                      (isSameUserId(m.senderId, id1) && isSameUserId(m.recipientId, id2)) ||
+                      (isSameUserId(m.senderId, id2) && isSameUserId(m.recipientId, id1))
+                    );
+                  })
+                );
+              } else {
+                setMessages(prev => prev.filter(m => isSelfChatMessage(m, channelsRef.current)));
+              }
+            }
+          } catch {}
+        };
+        es.onerror = () => {
+          if (disposed) return;
+          try {
+            es.close();
+          } catch {}
+          eventSource = null;
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (!disposed) {
+                connectSSE();
+                void fetchServerChat(false);
+              }
+            }, 3500);
+          }
+        };
+      } catch (e) {
+        console.warn('[Chat] EventSource SSE connection notice:', e);
+      }
+    };
+    connectSSE();
+
+    // Instant wake-up sync for mobile app switches, lock/unlock, network recovery & iOS BFCache
+    const handleWakeSync = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void flushPendingOutbox();
+      void fetchServerChat(false);
+      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+        connectSSE();
+      }
+    };
+
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
+    window.addEventListener('pageshow', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
 
     // Polling fallback every 10s when tab is visible
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchServerChat(false);
+      void flushPendingOutbox();
+      void fetchServerChat(false);
     }, 10000);
 
-    // Firestore real-time listeners
+    // Firestore real-time listeners (first snapshot primes notifiedIdsRef to avoid old-message notification spam)
     const unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
-      if (Array.isArray(remoteMessages) && remoteMessages.length > 0) {
-        remoteMessages.forEach(m => maybeNotifyIncoming(m));
-        setMessages(prev => mergeMessagesLists(prev, remoteMessages));
+      if (disposed || !Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
+      const valid = remoteMessages.filter(m => m?.id && !deletedMessageIdsRef.current.has(m.id));
+      if (!hasReceivedFirestoreMessagesRef.current) {
+        hasReceivedFirestoreMessagesRef.current = true;
+        valid.forEach(m => notifiedIdsRef.current.add(m.id));
+      } else {
+        valid.forEach(m => maybeNotifyIncoming(m));
       }
+      setMessages(prev => mergeSafeMessages(prev, valid));
     });
 
     const unsubscribeChannels = onChatChannelsSnapshot(remoteChannels => {
-      if (Array.isArray(remoteChannels) && remoteChannels.length > 0) {
-        setChannels(prev => mergeChannelsLists(prev, remoteChannels));
-      }
+      if (disposed || !Array.isArray(remoteChannels) || remoteChannels.length === 0) return;
+      setChannels(prev => mergeSafeChannels(prev, remoteChannels));
     });
 
     return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (eventSource) eventSource.close();
       clearInterval(pollInterval);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
+      window.removeEventListener('pageshow', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
       if (typeof unsubscribeMessages === 'function') unsubscribeMessages();
       if (typeof unsubscribeChannels === 'function') unsubscribeChannels();
     };
@@ -507,38 +608,38 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    // Compute unread targets synchronously from messagesRef so React 19 batching never skips Firestore/server writes
     const toUpdate: ChatMessage[] = [];
-    setMessages(prev => {
-      let changed = false;
-      const next = prev.map(msg => {
-        if (isSameUserId(msg.senderId, readerId)) return msg;
-        if (isSelfChatMessage(msg, channelsRef.current)) return msg;
+    const updatedMap = new Map<string, ChatMessage>();
+    messagesRef.current.forEach(msg => {
+      if (isSameUserId(msg.senderId, readerId)) return;
+      if (isSelfChatMessage(msg, channelsRef.current)) return;
 
-        const isDMFromTargetToMe =
-          !msg.channelId &&
-          isSameUserId(msg.senderId, targetId) &&
-          isSameUserId(msg.recipientId, readerId);
-        const isChannelTarget = Boolean(msg.channelId && msg.channelId === targetId);
+      const isDMFromTargetToMe =
+        !msg.channelId &&
+        isSameUserId(msg.senderId, targetId) &&
+        isSameUserId(msg.recipientId, readerId);
+      const isChannelTarget = Boolean(msg.channelId && msg.channelId === targetId);
 
-        if (isDMFromTargetToMe || isChannelTarget) {
-          const alreadyRead = Array.isArray(msg.readBy) && msg.readBy.some(id => isSameUserId(id, readerId));
-          if (!alreadyRead) {
-            changed = true;
-            const updatedMsg: ChatMessage = {
-              ...msg,
-              readBy: [...(msg.readBy || [msg.senderId]), readerId],
-              readByDetails: { ...(msg.readByDetails || {}), [readerId]: readAt },
-              status: 'read' as const,
-              readAt: msg.readAt || readAt
-            };
-            toUpdate.push(updatedMsg);
-            return updatedMsg;
-          }
+      if (isDMFromTargetToMe || isChannelTarget) {
+        const alreadyRead = Array.isArray(msg.readBy) && msg.readBy.some(id => isSameUserId(id, readerId));
+        if (!alreadyRead) {
+          const updatedMsg: ChatMessage = {
+            ...msg,
+            readBy: [...(msg.readBy || [msg.senderId]), readerId],
+            readByDetails: { ...(msg.readByDetails || {}), [readerId]: readAt },
+            status: 'read' as const,
+            readAt: msg.readAt || readAt
+          };
+          toUpdate.push(updatedMsg);
+          updatedMap.set(msg.id, updatedMsg);
         }
-        return msg;
-      });
-      return changed ? next : prev;
+      }
     });
+
+    if (updatedMap.size > 0) {
+      setMessages(prev => prev.map(m => updatedMap.get(m.id) || m));
+    }
 
     if (toUpdate.length > 0 || effectiveType === 'channel' || effectiveType === 'dm') {
       const isChan = effectiveType === 'channel' || channelsRef.current.some(c => c.id === targetId);
@@ -653,7 +754,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     notifiedIdsRef.current.add(newMessage.id);
-    setMessages(prev => mergeMessagesLists(prev, [newMessage]));
+    deletedMessageIdsRef.current.delete(newMessage.id);
+    setMessages(prev =>
+      mergeChatMessages(prev, [newMessage], {
+        deletedIds: deletedMessageIdsRef.current,
+        excludeId: isDemoMessage
+      })
+    );
 
     if (soundEnabled && !isSystem) {
       playTone();
@@ -663,7 +770,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: newMessage })
-    }).catch(err => console.warn('[Chat] Server broadcast notice:', err));
+    })
+      .then(res => {
+        if (!res.ok) pendingOutboxRef.current.push({ kind: 'message', data: newMessage });
+      })
+      .catch(err => {
+        console.warn('[Chat] Server broadcast queued for retry:', err);
+        pendingOutboxRef.current.push({ kind: 'message', data: newMessage });
+      });
 
     try {
       await saveChatMessageToFirestore(newMessage);
@@ -672,67 +786,65 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [currentUser, soundEnabled, team]);
 
-  // Add / Toggle reaction
+  // Add / Toggle reaction (side effects run outside React state updater)
   const addReaction = useCallback(async (messageId: string, emoji: string) => {
     if (!currentUser) return;
     const userId = currentUser.id;
+    const targetMsg = messagesRef.current.find(m => m.id === messageId);
+    if (!targetMsg) return;
 
-    setMessages(prev =>
-      prev.map(msg => {
-        if (msg.id !== messageId) return msg;
+    const currentReactions = targetMsg.reactions ? [...targetMsg.reactions] : [];
+    const existingRxIndex = currentReactions.findIndex(r => r.emoji === emoji);
 
-        const currentReactions = msg.reactions ? [...msg.reactions] : [];
-        const existingRxIndex = currentReactions.findIndex(r => r.emoji === emoji);
+    if (existingRxIndex > -1) {
+      const rx = currentReactions[existingRxIndex];
+      const hasUser = rx.userIds.some(u => isSameUserId(u, userId));
 
-        if (existingRxIndex > -1) {
-          const rx = currentReactions[existingRxIndex];
-          const hasUser = rx.userIds.some(u => isSameUserId(u, userId));
-
-          if (hasUser) {
-            const newUserIds = rx.userIds.filter(u => !isSameUserId(u, userId));
-            if (newUserIds.length === 0) {
-              currentReactions.splice(existingRxIndex, 1);
-            } else {
-              currentReactions[existingRxIndex] = {
-                ...rx,
-                count: newUserIds.length,
-                userIds: newUserIds
-              };
-            }
-          } else {
-            currentReactions[existingRxIndex] = {
-              ...rx,
-              count: rx.count + 1,
-              userIds: [...rx.userIds, userId]
-            };
-          }
+      if (hasUser) {
+        const newUserIds = rx.userIds.filter(u => !isSameUserId(u, userId));
+        if (newUserIds.length === 0) {
+          currentReactions.splice(existingRxIndex, 1);
         } else {
-          currentReactions.push({
-            emoji,
-            count: 1,
-            userIds: [userId]
-          });
+          currentReactions[existingRxIndex] = {
+            ...rx,
+            count: newUserIds.length,
+            userIds: newUserIds
+          };
         }
-
-        const updatedMsg: ChatMessage = {
-          ...msg,
-          reactions: currentReactions
+      } else {
+        currentReactions[existingRxIndex] = {
+          ...rx,
+          count: rx.count + 1,
+          userIds: [...rx.userIds, userId]
         };
+      }
+    } else {
+      currentReactions.push({
+        emoji,
+        count: 1,
+        userIds: [userId]
+      });
+    }
 
-        fetch('/api/chat/reaction', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messageId, reactions: currentReactions })
-        }).catch(() => {});
+    const updatedMsg: ChatMessage = {
+      ...targetMsg,
+      reactions: currentReactions
+    };
 
-        saveChatMessageToFirestore(updatedMsg).catch(() => {});
-        return updatedMsg;
-      })
-    );
+    setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
+
+    fetch('/api/chat/reaction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId, reactions: currentReactions })
+    }).catch(() => {});
+
+    saveChatMessageToFirestore(updatedMsg).catch(() => {});
   }, [currentUser]);
 
   // Delete message
   const deleteMessage = useCallback(async (messageId: string) => {
+    deletedMessageIdsRef.current.add(messageId);
     setMessages(prev => prev.filter(m => m.id !== messageId));
 
     fetch('/api/chat/delete', {
@@ -748,12 +860,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Persist a channel / group helper
   const persistChannel = useCallback(async (channel: ChatChannel) => {
-    setChannels(prev => mergeChannelsLists(prev, [channel]));
+    deletedChannelIdsRef.current.delete(channel.id);
+    setChannels(prev => mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, [channel], deletedChannelIdsRef.current));
     fetch('/api/chat/channels', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel })
-    }).catch(err => console.warn('[Chat] Save channel server notice:', err));
+    })
+      .then(res => {
+        if (!res.ok) pendingOutboxRef.current.push({ kind: 'channel', data: channel });
+      })
+      .catch(err => {
+        console.warn('[Chat] Save channel queued for retry:', err);
+        pendingOutboxRef.current.push({ kind: 'channel', data: channel });
+      });
     await saveChatChannelToFirestore(channel).catch(() => {});
   }, []);
 
@@ -895,6 +1015,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Delete a channel / group / self-chat
   const deleteChannel = useCallback(async (channelId: string) => {
+    deletedChannelIdsRef.current.add(channelId);
+    messagesRef.current
+      .filter(m => m.channelId === channelId && m.id)
+      .forEach(m => deletedMessageIdsRef.current.add(m.id));
     setChannels(prev => prev.filter(c => c.id !== channelId));
     setMessages(prev => prev.filter(m => m.channelId !== channelId));
     if (activeChatRef.current.type === 'channel' && activeChatRef.current.id === channelId) {
@@ -911,6 +1035,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Clear all non-self messages (admin reset)
   const clearAllMessages = useCallback(async () => {
+    messagesRef.current
+      .filter(m => !isSelfChatMessage(m, channelsRef.current) && m.id)
+      .forEach(m => deletedMessageIdsRef.current.add(m.id));
     setMessages(prev => prev.filter(m => isSelfChatMessage(m, channelsRef.current)));
 
     fetch('/api/chat/clear', {
@@ -922,9 +1049,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await clearAllChatMessagesFromFirestore();
   }, []);
 
-  // Clear current active conversation messages
+  // Clear current active conversation messages (syncs both channels and 1-on-1 DMs across devices)
   const clearCurrentChat = useCallback(async () => {
-    const toDelete = messages.filter(m =>
+    const toDelete = messagesRef.current.filter(m =>
       activeChatType === 'channel'
         ? m.channelId === activeChatId
         : !m.channelId &&
@@ -934,6 +1061,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               (isSameUserId(m.senderId, activeChatId) && isSameUserId(m.recipientId, currentUser?.id)))
     );
 
+    toDelete.forEach(d => {
+      if (d.id) deletedMessageIdsRef.current.add(d.id);
+    });
     setMessages(prev => prev.filter(m => !toDelete.some(d => d.id === m.id)));
 
     if (activeChatType === 'channel') {
@@ -942,12 +1072,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: activeChatId })
       }).catch(() => {});
+    } else if (currentUser?.id) {
+      fetch('/api/chat/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ directPairKey: `${currentUser.id}__${activeChatId}` })
+      }).catch(() => {});
     }
 
     for (const msg of toDelete) {
       await deleteChatMessageFromFirestore(msg.id);
     }
-  }, [messages, activeChatId, activeChatType, currentUser]);
+  }, [activeChatId, activeChatType, currentUser]);
 
   const activeChannel = useMemo(() => {
     if (activeChatType !== 'channel') return null;

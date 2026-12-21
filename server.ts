@@ -1321,13 +1321,31 @@ async function startServer() {
     fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
   }
 
-  // Get Chat Messages and Channels
+  const MAX_DELETED_MSG_TOMBSTONES = 300;
+  const MAX_DELETED_CH_TOMBSTONES = 100;
+
+  function appendTombstones(existing: any, ids: string[], maxLen: number): string[] {
+    const base: string[] = Array.isArray(existing) ? existing.filter((x): x is string => typeof x === 'string') : [];
+    const set = new Set(base);
+    ids.forEach(id => {
+      if (id && typeof id === 'string') {
+        set.delete(id);
+        set.add(id);
+      }
+    });
+    const arr = Array.from(set);
+    return arr.length > maxLen ? arr.slice(arr.length - maxLen) : arr;
+  }
+
+  // Get Chat Messages and Channels (plus deletion tombstones for cross-device consistency)
   app.get('/api/chat', (_req, res) => {
     try {
       const data = readCurrentData();
       return res.json({
         messages: data.chatMessages || [],
         channels: data.chatChannels || [],
+        deletedMessageIds: Array.isArray(data.deletedChatMessageIds) ? data.deletedChatMessageIds : [],
+        deletedChannelIds: Array.isArray(data.deletedChatChannelIds) ? data.deletedChatChannelIds : [],
         updatedAt: data.updatedAt
       });
     } catch (err: any) {
@@ -1422,6 +1440,9 @@ async function startServer() {
       }
 
       current.chatChannels = channels;
+      if (Array.isArray(current.deletedChatChannelIds)) {
+        current.deletedChatChannelIds = current.deletedChatChannelIds.filter((id: string) => id !== updated.id);
+      }
       saveData(current);
 
       broadcastLiveSync({
@@ -1445,8 +1466,15 @@ async function startServer() {
       if (!channelId) return res.status(400).json({ error: 'channelId required' });
 
       const current = readCurrentData();
+      const removedMsgIds = (current.chatMessages || [])
+        .filter((m: any) => m.channelId === channelId && m.id)
+        .map((m: any) => m.id);
       current.chatChannels = (current.chatChannels || []).filter((c: any) => c.id !== channelId);
       current.chatMessages = (current.chatMessages || []).filter((m: any) => m.channelId !== channelId);
+      current.deletedChatChannelIds = appendTombstones(current.deletedChatChannelIds, [channelId], MAX_DELETED_CH_TOMBSTONES);
+      if (removedMsgIds.length > 0) {
+        current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, removedMsgIds, MAX_DELETED_MSG_TOMBSTONES);
+      }
       saveData(current);
 
       broadcastLiveSync({
@@ -1615,6 +1643,7 @@ async function startServer() {
 
       const current = readCurrentData();
       current.chatMessages = (current.chatMessages || []).filter((m: any) => m.id !== messageId);
+      current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, [messageId], MAX_DELETED_MSG_TOMBSTONES);
       saveData(current);
 
       broadcastLiveSync({
@@ -1634,23 +1663,30 @@ async function startServer() {
     try {
       const { channelId, directPairKey } = req.body;
       const current = readCurrentData();
+      const prevMessages: any[] = Array.isArray(current.chatMessages) ? current.chatMessages : [];
 
       if (channelId) {
-        current.chatMessages = (current.chatMessages || []).filter((m: any) => m.channelId !== channelId);
+        current.chatMessages = prevMessages.filter((m: any) => m.channelId !== channelId);
       } else if (directPairKey) {
-        const [id1, id2] = directPairKey.split('__');
-        current.chatMessages = (current.chatMessages || []).filter((m: any) => {
+        const [id1, id2] = String(directPairKey).split('__');
+        current.chatMessages = prevMessages.filter((m: any) => {
           if (m.channelId) return true;
           return !(
-            (m.senderId === id1 && m.recipientId === id2) ||
-            (m.senderId === id2 && m.recipientId === id1)
+            (isSameUserId(m.senderId, id1) && isSameUserId(m.recipientId, id2)) ||
+            (isSameUserId(m.senderId, id2) && isSameUserId(m.recipientId, id1))
           );
         });
       } else {
         // Keep personal self-chats intact even on global clear
-        current.chatMessages = (current.chatMessages || []).filter((m: any) =>
+        current.chatMessages = prevMessages.filter((m: any) =>
           Boolean(m.isSelfChat || (m.channelId && String(m.channelId).startsWith('self-')) || (!m.channelId && isSameUserId(m.senderId, m.recipientId)))
         );
+      }
+
+      const keptIds = new Set(current.chatMessages.map((m: any) => m.id));
+      const removedIds = prevMessages.filter((m: any) => m.id && !keptIds.has(m.id)).map((m: any) => m.id);
+      if (removedIds.length > 0) {
+        current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, removedIds, MAX_DELETED_MSG_TOMBSTONES);
       }
 
       saveData(current);
@@ -1659,10 +1695,11 @@ async function startServer() {
         type: 'CHAT_CLEAR',
         channelId,
         directPairKey,
+        removedIds,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true });
+      return res.json({ success: true, removedCount: removedIds.length });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to clear chat' });
     }

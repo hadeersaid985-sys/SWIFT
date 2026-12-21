@@ -563,3 +563,92 @@ export function getLastMessageForTarget({
 
   return latest;
 }
+
+/**
+ * Pure cross-device channel merge that respects deletion tombstones and newer updatedAt timestamps.
+ */
+export function mergeChatChannels(
+  defaults: ChatChannel[],
+  base: ChatChannel[],
+  incoming: ChatChannel[],
+  deletedIds?: Set<string>
+): ChatChannel[] {
+  const map = new Map<string, ChatChannel>();
+  defaults.forEach(c => {
+    if (c?.id && !deletedIds?.has(c.id)) map.set(c.id, c);
+  });
+  base.forEach(c => {
+    if (c?.id && !deletedIds?.has(c.id)) map.set(c.id, c);
+  });
+  incoming.forEach(c => {
+    if (!c?.id || deletedIds?.has(c.id)) return;
+    const prev = map.get(c.id);
+    if (!prev) {
+      map.set(c.id, c);
+    } else {
+      const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
+      const nextTs = new Date(c.updatedAt || c.createdAt || 0).getTime();
+      map.set(c.id, nextTs >= prevTs ? { ...prev, ...c } : { ...c, ...prev });
+    }
+  });
+  return Array.from(map.values());
+}
+
+/**
+ * Pure cross-device message merge that:
+ * - Drops tombstoned (deleted) message IDs so deletions never resurrect across devices
+ * - Unions readBy/readByDetails so blue double-check receipts never regress
+ * - Preserves chronological order
+ */
+export function mergeChatMessages(
+  base: ChatMessage[],
+  incoming: ChatMessage[],
+  options?: {
+    deletedIds?: Set<string>;
+    excludeId?: (id: string) => boolean;
+  }
+): ChatMessage[] {
+  const deletedIds = options?.deletedIds;
+  const excludeId = options?.excludeId;
+  const shouldDrop = (m?: ChatMessage | null) =>
+    !m?.id || Boolean(deletedIds?.has(m.id)) || Boolean(excludeId?.(m.id));
+
+  const map = new Map<string, ChatMessage>();
+  base.forEach(m => {
+    if (!shouldDrop(m)) map.set(m.id, m);
+  });
+  incoming.forEach(m => {
+    if (shouldDrop(m)) return;
+    const prev = map.get(m.id);
+    if (!prev) {
+      map.set(m.id, m);
+    } else {
+      const mergedReadBy: string[] = [];
+      [...(prev.readBy || []), ...(m.readBy || [])].forEach(id => {
+        if (id && !mergedReadBy.some(existing => isSameUserId(existing, id))) {
+          mergedReadBy.push(id);
+        }
+      });
+      const mergedReadDetails = {
+        ...(prev.readByDetails || {}),
+        ...(m.readByDetails || {})
+      };
+      const isRead =
+        prev.status === 'read' ||
+        m.status === 'read' ||
+        mergedReadBy.some(id => !isSameUserId(id, m.senderId));
+      map.set(m.id, {
+        ...prev,
+        ...m,
+        readBy: mergedReadBy,
+        readByDetails: mergedReadDetails,
+        status: isRead ? 'read' : (m.status || prev.status || 'sent'),
+        readAt: prev.readAt || m.readAt
+      });
+    }
+  });
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  );
+}
+
