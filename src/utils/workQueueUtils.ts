@@ -1,4 +1,4 @@
-import { Task, TeamMember, ClientRenewal } from '../types/crm';
+import type { Task, TeamMember, ClientRenewal } from '../types/crm';
 
 /**
  * Utilities for Work Queue (قائمة انتظار العمل)

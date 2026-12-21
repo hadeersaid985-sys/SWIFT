@@ -138,9 +138,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu, is
               <Icon className={`w-5 h-5 transition-transform ${isActive ? 'scale-110 stroke-[2.3]' : 'stroke-[1.8]'}`} />
               {item.badge !== null && item.badge !== undefined && (
                 <span
-                  className={`min-w-4 h-4 px-1 ${item.badgeColor} text-white rounded-full text-[9px] font-black absolute -top-1.5 -right-2 flex items-center justify-center shadow-xs ring-2 ring-white`}
+                  className={`min-w-4 h-4 px-1 ${item.badgeColor} text-white rounded-full text-[9px] font-black absolute -top-1.5 -right-2 flex items-center justify-center shadow-xs ring-2 ring-white ${
+                    item.id === 'chat' ? 'animate-pulse' : ''
+                  }`}
                 >
-                  {item.badge}
+                  {typeof item.badge === 'number' && item.badge > 99 ? '99+' : item.badge}
                 </span>
               )}
             </div>

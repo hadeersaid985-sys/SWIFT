@@ -19,7 +19,7 @@ import {
   deleteField
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { Task, AppNotification, ClientRenewal, ChatMessage, TeamMember, AttendanceRecord, Meeting, Lead, SeoExcelSheetTemplate, SeoDailySheetEntry } from './types/crm';
+import { Task, AppNotification, ClientRenewal, ChatMessage, ChatChannel, TeamMember, AttendanceRecord, Meeting, Lead, SeoExcelSheetTemplate, SeoDailySheetEntry } from './types/crm';
 import {
   OperationType,
   FirestoreCircuitReason,
@@ -660,6 +660,96 @@ export async function clearAllChatMessagesFromFirestore(): Promise<void> {
     console.warn('[Firebase] Clear all chat messages notice:', err);
   }
 }
+
+/**
+ * Mark multiple chat messages as read in Firestore (readBy + readByDetails + status)
+ */
+export async function markChatMessagesReadInFirestore(
+  messagesToUpdate: ChatMessage[],
+  readerId: string,
+  readAt: string
+): Promise<void> {
+  if (!readerId || !Array.isArray(messagesToUpdate) || messagesToUpdate.length === 0 || !canUseFirestoreNow()) return;
+  try {
+    const batch = writeBatch(db);
+    messagesToUpdate.slice(0, 400).forEach(msg => {
+      if (!msg?.id) return;
+      const msgRef = doc(db, CHAT_MESSAGES_COLLECTION, msg.id);
+      const nextReadBy = Array.isArray(msg.readBy)
+        ? (msg.readBy.includes(readerId) ? msg.readBy : [...msg.readBy, readerId])
+        : [msg.senderId, readerId].filter(Boolean);
+      const nextDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
+      batch.set(
+        msgRef,
+        {
+          readBy: nextReadBy,
+          readByDetails: nextDetails,
+          status: 'read',
+          readAt: msg.readAt || readAt,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+    });
+    await batch.commit();
+  } catch (error) {
+    console.warn('[Firebase] Mark chat read notice:', error);
+  }
+}
+
+const CHAT_CHANNELS_COLLECTION = 'teamChatChannels';
+
+/**
+ * Save / Update a chat channel, team group, or private self-chat channel in Firestore
+ */
+export async function saveChatChannelToFirestore(channel: ChatChannel): Promise<void> {
+  if (!channel || !channel.id || !canUseFirestoreNow()) return;
+  try {
+    const chRef = doc(db, CHAT_CHANNELS_COLLECTION, channel.id);
+    const cleanPayload: any = { ...channel };
+    Object.keys(cleanPayload).forEach(key => {
+      if (cleanPayload[key] === undefined) delete cleanPayload[key];
+    });
+    cleanPayload.updatedAt = new Date().toISOString();
+    await setDoc(chRef, cleanPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${CHAT_CHANNELS_COLLECTION}/${channel.id}`);
+  }
+}
+
+/**
+ * Delete a chat channel or group from Firestore
+ */
+export async function deleteChatChannelFromFirestore(channelId: string): Promise<void> {
+  if (!channelId || !canUseFirestoreNow()) return;
+  try {
+    const chRef = doc(db, CHAT_CHANNELS_COLLECTION, channelId);
+    await deleteDoc(chRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${CHAT_CHANNELS_COLLECTION}/${channelId}`);
+  }
+}
+
+/**
+ * Real-time listener for chat channels / custom team groups / private self-chats
+ */
+export function onChatChannelsSnapshot(onUpdate: (channels: ChatChannel[]) => void) {
+  return subscribeWhenReady(() => {
+    const q = query(collection(db, CHAT_CHANNELS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
+    return onSnapshot(
+      q,
+      snapshot => {
+        const list: ChatChannel[] = [];
+        snapshot.forEach(docSnap => {
+          list.push(docSnap.data() as ChatChannel);
+        });
+        onUpdate(list);
+      },
+      err => handleFirestoreError(err, OperationType.LIST, CHAT_CHANNELS_COLLECTION)
+    );
+  });
+}
+
 
 const TEAM_COLLECTION = 'teamMembers';
 

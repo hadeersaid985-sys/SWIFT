@@ -679,6 +679,9 @@ export interface ChatAttachment {
   size: string;
   type: 'image' | 'file';
   url: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  storage?: 'inline' | 'server';
 }
 
 export interface ChatReaction {
@@ -689,8 +692,8 @@ export interface ChatReaction {
 
 export interface ChatMessage {
   id: string;
-  channelId?: string; // e.g. 'general', 'sales', 'tech', 'announcements'
-  recipientId?: string; // 1-on-1 DM recipient user ID
+  channelId?: string; // e.g. 'general', 'sales', 'tech', 'announcements', or custom group/self id
+  recipientId?: string; // 1-on-1 DM recipient user ID (equals senderId for default 'Me' self-chat)
   senderId: string;
   senderName: string;
   senderAvatar: string;
@@ -706,7 +709,10 @@ export interface ChatMessage {
     text: string;
   };
   isPinned?: boolean;
+  isSelfChat?: boolean; // Strictly private personal note message (never visible to others or admin audit)
+  isSystem?: boolean; // System notice inside group (e.g. group created, member added)
   readBy?: string[]; // user IDs
+  readByDetails?: Record<string, string>; // userId -> ISO read timestamp
   mentionedUserIds?: string[]; // user IDs mentioned in message
   status?: 'sent' | 'delivered' | 'read';
   readAt?: string; // ISO string when first read by recipient
@@ -717,9 +723,16 @@ export interface ChatChannel {
   name: string;
   description: string;
   icon?: string;
+  color?: string;
   isPrivate?: boolean;
+  isGroup?: boolean; // Custom multi-member team group (like WhatsApp groups)
+  isSelfChat?: boolean; // Custom private self-note chat belonging strictly to ownerId
+  ownerId?: string;
+  memberIds?: string[]; // Team member IDs allowed inside this group
+  adminIds?: string[]; // Group admins who can edit/add/remove members
   department?: string;
   createdAt: string;
+  updatedAt?: string;
   createdById?: string;
 }
 

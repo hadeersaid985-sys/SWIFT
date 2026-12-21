@@ -1316,6 +1316,11 @@ async function startServer() {
     return false;
   }
 
+  const CHAT_UPLOADS_DIR = path.join(BACKUP_DIR, 'chat-uploads');
+  if (!fs.existsSync(CHAT_UPLOADS_DIR)) {
+    fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
+  }
+
   // Get Chat Messages and Channels
   app.get('/api/chat', (_req, res) => {
     try {
@@ -1331,6 +1336,133 @@ async function startServer() {
     }
   });
 
+  // Upload a chat attachment (up to 10MB) for cross-device WhatsApp-style file sharing
+  app.post('/api/chat/upload', (req, res) => {
+    try {
+      const { fileName, mimeType, dataUrl } = req.body || {};
+      if (!fileName || typeof dataUrl !== 'string' || !dataUrl.includes(';base64,')) {
+        return res.status(400).json({ error: 'fileName and base64 dataUrl are required' });
+      }
+      const base64Part = dataUrl.split(';base64,')[1] || '';
+      const buffer = Buffer.from(base64Part, 'base64');
+      const MAX_BYTES = 10 * 1024 * 1024;
+      if (buffer.length > MAX_BYTES) {
+        return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 ميجابايت)' });
+      }
+
+      const rawExt = path.extname(String(fileName)).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 10);
+      const safeName = `${Date.now()}-${Math.random().toString(36).substring(2, 10)}${rawExt || '.bin'}`;
+      const targetPath = path.join(CHAT_UPLOADS_DIR, safeName);
+      fs.writeFileSync(targetPath, buffer);
+
+      const safeOrigName = String(fileName).replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').slice(0, 120);
+      const url = `/api/chat/uploads/${encodeURIComponent(safeName)}?name=${encodeURIComponent(safeOrigName)}`;
+
+      return res.json({
+        success: true,
+        url,
+        fileName: safeName,
+        sizeBytes: buffer.length,
+        mimeType: typeof mimeType === 'string' ? mimeType : 'application/octet-stream'
+      });
+    } catch (err: any) {
+      console.error('Error in POST /api/chat/upload:', err);
+      return res.status(500).json({ error: 'Failed to upload chat file' });
+    }
+  });
+
+  // Download/serve uploaded chat attachment safely (prevents path traversal)
+  app.get('/api/chat/uploads/:filename', (req, res) => {
+    try {
+      const safeFile = path.basename(String(req.params.filename || ''));
+      if (!safeFile || safeFile === '.' || safeFile === '..') {
+        return res.status(400).json({ error: 'Invalid filename' });
+      }
+      const fullPath = path.join(CHAT_UPLOADS_DIR, safeFile);
+      if (!fs.existsSync(fullPath)) {
+        return res.status(404).json({ error: 'File not found' });
+      }
+      const downloadName = typeof req.query.name === 'string' && req.query.name.trim()
+        ? path.basename(req.query.name.trim()).replace(/["\r\n]/g, '')
+        : safeFile;
+      res.set('Cache-Control', 'public, max-age=86400');
+      const ext = path.extname(safeFile).toLowerCase();
+      const inlineExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.pdf']);
+      if (inlineExts.has(ext) && req.query.download !== '1') {
+        res.set('Content-Disposition', `inline; filename="${encodeURIComponent(downloadName)}"`);
+      } else {
+        res.set('Content-Disposition', `attachment; filename="${encodeURIComponent(downloadName)}"`);
+      }
+      return res.sendFile(fullPath);
+    } catch (err: any) {
+      console.error('Error serving chat upload:', err);
+      return res.status(500).json({ error: 'Failed to read file' });
+    }
+  });
+
+  // Create or update a chat channel / team group / private self-chat
+  app.post('/api/chat/channels', (req, res) => {
+    try {
+      const { channel } = req.body || {};
+      if (!channel || !channel.id || !channel.name) {
+        return res.status(400).json({ error: 'Valid channel with id and name is required' });
+      }
+
+      const current = readCurrentData();
+      const channels: any[] = Array.isArray(current.chatChannels) ? current.chatChannels : [];
+      const updated = {
+        ...channel,
+        updatedAt: new Date().toISOString()
+      };
+      const idx = channels.findIndex((c: any) => c.id === updated.id);
+      if (idx >= 0) {
+        channels[idx] = { ...channels[idx], ...updated };
+      } else {
+        channels.push(updated);
+      }
+
+      current.chatChannels = channels;
+      saveData(current);
+
+      broadcastLiveSync({
+        type: 'CHAT_CHANNEL_MUTATION',
+        action: idx >= 0 ? 'update' : 'create',
+        channel: idx >= 0 ? channels[idx] : updated,
+        updatedAt: current.updatedAt
+      });
+
+      return res.json({ success: true, channel: idx >= 0 ? channels[idx] : updated });
+    } catch (err: any) {
+      console.error('Error in POST /api/chat/channels:', err);
+      return res.status(500).json({ error: 'Failed to save chat channel' });
+    }
+  });
+
+  // Delete a chat channel or group
+  app.post('/api/chat/channels/delete', (req, res) => {
+    try {
+      const { channelId } = req.body || {};
+      if (!channelId) return res.status(400).json({ error: 'channelId required' });
+
+      const current = readCurrentData();
+      current.chatChannels = (current.chatChannels || []).filter((c: any) => c.id !== channelId);
+      current.chatMessages = (current.chatMessages || []).filter((m: any) => m.channelId !== channelId);
+      saveData(current);
+
+      broadcastLiveSync({
+        type: 'CHAT_CHANNEL_MUTATION',
+        action: 'delete',
+        channelId,
+        updatedAt: current.updatedAt
+      });
+
+      return res.json({ success: true, channelId });
+    } catch (err: any) {
+      console.error('Error deleting chat channel:', err);
+      return res.status(500).json({ error: 'Failed to delete chat channel' });
+    }
+  });
+
   // Send a new Chat Message with Instant Live SSE Broadcast across all devices
   app.post('/api/chat', (req, res) => {
     try {
@@ -1342,8 +1474,14 @@ async function startServer() {
       const current = readCurrentData();
       const messages: any[] = current.chatMessages || [];
 
+      const isSelf = Boolean(
+        message.isSelfChat ||
+        (!message.channelId && message.senderId && message.recipientId && isSameUserId(message.senderId, message.recipientId)) ||
+        (message.channelId && String(message.channelId).startsWith('self-'))
+      );
+
       // Ensure status and readBy defaults
-      message.status = message.status || 'sent';
+      message.status = isSelf ? 'read' : (message.status || 'sent');
       if (!Array.isArray(message.readBy) || message.readBy.length === 0) {
         message.readBy = [message.senderId];
       }
@@ -1388,12 +1526,16 @@ async function startServer() {
       const readAt = new Date().toISOString();
 
       messages.forEach((msg: any) => {
-        // Channel message
-        if (channelId || msg.channelId === targetId) {
+        // Channel / Group message (must match the exact target channelId)
+        if (channelId || (msg.channelId && msg.channelId === targetId)) {
+          const targetChan = channelId || targetId;
+          if (msg.channelId !== targetChan) return;
+          if (isSameUserId(msg.senderId, readerId)) return;
           if (!Array.isArray(msg.readBy)) msg.readBy = [msg.senderId];
           const alreadyRead = msg.readBy.some((u: string) => isSameUserId(u, readerId));
           if (!alreadyRead) {
             msg.readBy.push(readerId);
+            msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
             msg.status = 'read';
             msg.readAt = msg.readAt || readAt;
             updatedIds.push(msg.id);
@@ -1407,6 +1549,7 @@ async function startServer() {
             const alreadyRead = msg.readBy.some((u: string) => isSameUserId(u, readerId));
             if (!alreadyRead) {
               msg.readBy.push(readerId);
+              msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
               msg.status = 'read';
               msg.readAt = msg.readAt || readAt;
               updatedIds.push(msg.id);
@@ -1430,7 +1573,7 @@ async function startServer() {
         });
       }
 
-      return res.json({ success: true, updatedCount: updatedIds.length, updatedIds });
+      return res.json({ success: true, updatedCount: updatedIds.length, updatedIds, readAt });
     } catch (err: any) {
       console.error('Error in /api/chat/read:', err);
       return res.status(500).json({ error: 'Failed to mark messages as read' });
@@ -1504,7 +1647,10 @@ async function startServer() {
           );
         });
       } else {
-        current.chatMessages = [];
+        // Keep personal self-chats intact even on global clear
+        current.chatMessages = (current.chatMessages || []).filter((m: any) =>
+          Boolean(m.isSelfChat || (m.channelId && String(m.channelId).startsWith('self-')) || (!m.channelId && isSameUserId(m.senderId, m.recipientId)))
+        );
       }
 
       saveData(current);

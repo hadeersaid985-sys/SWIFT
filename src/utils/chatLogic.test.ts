@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ChatMessage } from '../types/crm';
-import { isMessageReadByRecipient } from './chatSecurity';
+import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
+import { isMessageReadByRecipient, getMessageReceiptState } from './chatSecurity';
+import { formatFileSize, getFileCategory, getFileExtension } from './chatFiles';
 
 // Pure logic helper functions for Chat
 export function toggleMessageReaction(
@@ -160,4 +161,92 @@ test('WhatsApp receipts: accounts for user aliases (e.g. "amira" and "user-amira
 
   const isRead = isMessageReadByRecipient(msg, 'user-1');
   assert.equal(isRead, true);
+});
+
+test('getMessageReceiptState handles self-chat, unread DM, and group readers count', () => {
+  const team = [
+    { id: 'user-1', name: 'هدير', role: 'Admin', department: 'الادارة', avatar: '', accessLevel: 'admin', status: 'online' },
+    { id: 'user-2', name: 'إسلام', role: 'SEO', department: 'التسويق', avatar: '', accessLevel: 'member', status: 'online' },
+    { id: 'user-3', name: 'يمنى', role: 'SEO', department: 'التسويق', avatar: '', accessLevel: 'member', status: 'online' }
+  ] as unknown as TeamMember[];
+
+  const groupChannel: ChatChannel = {
+    id: 'grp-1',
+    name: 'فريق العمل',
+    description: '',
+    icon: 'users',
+    isGroup: true,
+    memberIds: ['user-1', 'user-2', 'user-3'],
+    createdAt: '2026-10-31T08:00:00.000Z'
+  };
+
+  const selfState = getMessageReceiptState(
+    {
+      id: 's1',
+      senderId: 'user-1',
+      recipientId: 'user-1',
+      senderName: 'هدير',
+      senderAvatar: '',
+      text: 'note',
+      timestamp: new Date().toISOString(),
+      isSelfChat: true
+    },
+    team
+  );
+  assert.equal(selfState.isRead, true);
+  assert.equal(selfState.isAllRead, true);
+
+  const unreadGroup = getMessageReceiptState(
+    {
+      id: 'g1',
+      channelId: 'grp-1',
+      senderId: 'user-1',
+      senderName: 'هدير',
+      senderAvatar: '',
+      text: 'hello team',
+      timestamp: new Date().toISOString(),
+      readBy: ['user-1']
+    },
+    team,
+    groupChannel
+  );
+  assert.equal(unreadGroup.isRead, false);
+  assert.equal(unreadGroup.expectedCount, 2);
+  assert.equal(unreadGroup.readByOtherIds.length, 0);
+
+  const partialReadGroup = getMessageReceiptState(
+    {
+      id: 'g2',
+      channelId: 'grp-1',
+      senderId: 'user-1',
+      senderName: 'هدير',
+      senderAvatar: '',
+      text: 'hello team',
+      timestamp: new Date().toISOString(),
+      readBy: ['user-1', 'user-2']
+    },
+    team,
+    groupChannel
+  );
+  assert.equal(partialReadGroup.isRead, true);
+  assert.equal(partialReadGroup.isAllRead, false);
+  assert.deepEqual(partialReadGroup.readByNames, ['إسلام']);
+});
+
+test('chatFiles helpers format sizes, extract extensions, and classify categories', () => {
+  assert.equal(formatFileSize(500), '500 B');
+  assert.equal(formatFileSize(2048), '2.0 KB');
+  assert.equal(formatFileSize(2 * 1024 * 1024), '2.00 MB');
+
+  assert.equal(getFileExtension('report.PDF'), 'pdf');
+  assert.equal(getFileExtension('noext'), '');
+
+  assert.equal(getFileCategory('photo.png', 'image/png'), 'image');
+  assert.equal(getFileCategory('invoice.pdf', 'application/pdf'), 'pdf');
+  assert.equal(getFileCategory('keywords.xlsx'), 'sheet');
+  assert.equal(getFileCategory('brief.docx'), 'doc');
+  assert.equal(getFileCategory('assets.zip'), 'archive');
+  assert.equal(getFileCategory('note.mp3', 'audio/mpeg'), 'audio');
+  assert.equal(getFileCategory('demo.mp4', 'video/mp4'), 'video');
+  assert.equal(getFileCategory('unknown.bin'), 'other');
 });

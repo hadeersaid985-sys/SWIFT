@@ -5,9 +5,15 @@ import {
   isUserParticipantInMessage,
   getVisibleMessagesForChat,
   buildAllTeamConversations,
-  getVisibleTeamMembersForUser
+  getVisibleTeamMembersForUser,
+  isSelfChatMessage,
+  isChannelVisibleToUser,
+  canUserManageGroup,
+  computeUnreadCounts,
+  getUnreadCountForMember,
+  getLastMessageForTarget
 } from './chatSecurity';
-import { ChatMessage, TeamMember } from '../types/crm';
+import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 
 const mockAdmin = {
   id: 'user-1',
@@ -185,4 +191,236 @@ test('getVisibleTeamMembersForUser isolates member list for employee vs admin', 
     messages: sampleMessages
   });
   assert.equal(adminVisibleMembers.length, 3); // Islam, Yomna, Aya
+});
+
+test('Self-chat ("Me") messages are strictly private and excluded from Admin audit mode', () => {
+  const selfDm: ChatMessage = {
+    id: 'self-dm-1',
+    senderId: mockEmployeeA.id,
+    recipientId: mockEmployeeA.id,
+    senderName: mockEmployeeA.name,
+    senderAvatar: mockEmployeeA.avatar,
+    text: 'ملاحظتي الخاصة السرية',
+    timestamp: '2026-10-31T10:00:00.000Z',
+    isSelfChat: true
+  };
+  const selfChannelMsg: ChatMessage = {
+    id: 'self-ch-msg-1',
+    channelId: 'self-notes-islam',
+    senderId: mockEmployeeA.id,
+    senderName: mockEmployeeA.name,
+    senderAvatar: mockEmployeeA.avatar,
+    text: 'أفكار مشروع خاص',
+    timestamp: '2026-10-31T10:05:00.000Z'
+  };
+  const selfChannel: ChatChannel = {
+    id: 'self-notes-islam',
+    name: 'أفكاري',
+    description: 'مساحة خاصة',
+    icon: 'lock',
+    isSelfChat: true,
+    ownerId: mockEmployeeA.id,
+    createdById: mockEmployeeA.id,
+    createdAt: '2026-10-31T08:00:00.000Z'
+  };
+
+  assert.equal(isSelfChatMessage(selfDm), true);
+  assert.equal(isSelfChatMessage(selfChannelMsg, [selfChannel]), true);
+  assert.equal(isSelfChatMessage(sampleMessages[1]), false);
+
+  // Admin audit mode must NEVER include self-chats
+  const conversations = buildAllTeamConversations({
+    messages: [...sampleMessages, selfDm, selfChannelMsg],
+    team: mockTeam
+  });
+  assert.equal(conversations.length, 2);
+  assert.ok(!conversations.some(c => c.messages.some(m => m.id === 'self-dm-1')));
+
+  // Admin cannot see Islam's self-chat DM even by setting activeChatId to Islam
+  const adminViewingIslamSelf = getVisibleMessagesForChat({
+    messages: [...sampleMessages, selfDm],
+    currentUser: mockAdmin,
+    activeChatId: mockEmployeeA.id,
+    activeChatType: 'dm'
+  });
+  assert.ok(!adminViewingIslamSelf.some(m => m.id === 'self-dm-1'));
+
+  // Islam sees own self-chat DM
+  const islamOwnSelf = getVisibleMessagesForChat({
+    messages: [...sampleMessages, selfDm],
+    currentUser: mockEmployeeA,
+    activeChatId: mockEmployeeA.id,
+    activeChatType: 'dm'
+  });
+  assert.equal(islamOwnSelf.length, 1);
+  assert.equal(islamOwnSelf[0].id, 'self-dm-1');
+
+  // Self-chat channel visible only to owner
+  assert.equal(isChannelVisibleToUser(selfChannel, mockEmployeeA), true);
+  assert.equal(isChannelVisibleToUser(selfChannel, mockAdmin), false);
+  assert.equal(isChannelVisibleToUser(selfChannel, mockEmployeeB), false);
+
+  // Other user cannot read self-chat channel messages
+  const adminReadingSelfChannel = getVisibleMessagesForChat({
+    messages: [selfChannelMsg],
+    currentUser: mockAdmin,
+    activeChatId: selfChannel.id,
+    activeChatType: 'channel',
+    channels: [selfChannel]
+  });
+  assert.equal(adminReadingSelfChannel.length, 0);
+});
+
+test('Group channel visibility and management rules work accurately', () => {
+  const publicChannel: ChatChannel = {
+    id: 'general',
+    name: 'العامة',
+    description: 'قناة عامة',
+    icon: 'hash',
+    createdAt: '2026-10-31T08:00:00.000Z'
+  };
+  const teamGroup: ChatChannel = {
+    id: 'grp-seo',
+    name: 'فريق SEO',
+    description: 'جروب خاص',
+    icon: 'users',
+    isGroup: true,
+    createdById: mockEmployeeA.id,
+    adminIds: [mockEmployeeA.id],
+    memberIds: [mockEmployeeA.id, mockEmployeeB.id],
+    createdAt: '2026-10-31T08:00:00.000Z'
+  };
+
+  assert.equal(isChannelVisibleToUser(publicChannel, mockEmployeeC), true);
+  assert.equal(isChannelVisibleToUser(teamGroup, mockEmployeeA), true);
+  assert.equal(isChannelVisibleToUser(teamGroup, mockEmployeeB), true);
+  assert.equal(isChannelVisibleToUser(teamGroup, mockEmployeeC), false);
+
+  // Group management
+  assert.equal(canUserManageGroup(teamGroup, mockEmployeeA), true);
+  assert.equal(canUserManageGroup(teamGroup, mockEmployeeB), false);
+  assert.equal(canUserManageGroup(teamGroup, mockAdmin), true);
+});
+
+test('computeUnreadCounts honors readBy, readTargets, group visibility, and excludes self/own/system messages', () => {
+  const channels: ChatChannel[] = [
+    { id: 'general', name: 'العامة', description: '', icon: 'hash', createdAt: '2026-10-31T08:00:00.000Z' },
+    {
+      id: 'grp-secret',
+      name: 'جروب خاص',
+      description: '',
+      icon: 'users',
+      isGroup: true,
+      memberIds: [mockAdmin.id, mockEmployeeC.id],
+      createdAt: '2026-10-31T08:00:00.000Z'
+    }
+  ];
+
+  const msgs: ChatMessage[] = [
+    // Unread DM to Islam from Yomna
+    {
+      id: 'u1',
+      senderId: mockEmployeeB.id,
+      recipientId: mockEmployeeA.id,
+      senderName: mockEmployeeB.name,
+      senderAvatar: '',
+      text: 'msg 1',
+      timestamp: '2026-10-31T10:00:00.000Z',
+      readBy: [mockEmployeeB.id]
+    },
+    // Already read DM to Islam from Yomna
+    {
+      id: 'u2',
+      senderId: mockEmployeeB.id,
+      recipientId: mockEmployeeA.id,
+      senderName: mockEmployeeB.name,
+      senderAvatar: '',
+      text: 'msg 2',
+      timestamp: '2026-10-31T10:01:00.000Z',
+      readBy: [mockEmployeeB.id, mockEmployeeA.id]
+    },
+    // Unread general channel message from Admin
+    {
+      id: 'u3',
+      channelId: 'general',
+      senderId: mockAdmin.id,
+      senderName: mockAdmin.name,
+      senderAvatar: '',
+      text: 'announcement',
+      timestamp: '2026-10-31T10:05:00.000Z',
+      readBy: [mockAdmin.id]
+    },
+    // Message in group Islam is NOT a member of -> excluded
+    {
+      id: 'u4',
+      channelId: 'grp-secret',
+      senderId: mockEmployeeC.id,
+      senderName: mockEmployeeC.name,
+      senderAvatar: '',
+      text: 'secret',
+      timestamp: '2026-10-31T10:06:00.000Z',
+      readBy: [mockEmployeeC.id]
+    },
+    // Islam's own message -> excluded
+    {
+      id: 'u5',
+      channelId: 'general',
+      senderId: mockEmployeeA.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'my message',
+      timestamp: '2026-10-31T10:07:00.000Z',
+      readBy: [mockEmployeeA.id]
+    },
+    // System message -> excluded
+    {
+      id: 'u6',
+      channelId: 'general',
+      senderId: mockAdmin.id,
+      senderName: mockAdmin.name,
+      senderAvatar: '',
+      text: 'joined',
+      timestamp: '2026-10-31T10:08:00.000Z',
+      isSystem: true
+    },
+    // Self-chat message -> excluded
+    {
+      id: 'u7',
+      senderId: mockEmployeeA.id,
+      recipientId: mockEmployeeA.id,
+      senderName: mockEmployeeA.name,
+      senderAvatar: '',
+      text: 'self note',
+      timestamp: '2026-10-31T10:09:00.000Z',
+      isSelfChat: true
+    }
+  ];
+
+  const counts = computeUnreadCounts({
+    messages: msgs,
+    channels,
+    currentUser: mockEmployeeA
+  });
+  assert.equal(counts.total, 2);
+  assert.equal(getUnreadCountForMember(counts.perTarget, mockEmployeeB.id), 1);
+  assert.equal(counts.perTarget['general'], 1);
+
+  // readTargets timestamp clears older unread messages immediately
+  const cleared = computeUnreadCounts({
+    messages: msgs,
+    channels,
+    currentUser: mockEmployeeA,
+    readTargets: { general: new Date('2026-10-31T10:06:00.000Z').getTime() }
+  });
+  assert.equal(cleared.total, 1);
+  assert.equal(cleared.perTarget['general'] || 0, 0);
+
+  // getLastMessageForTarget finds latest DM
+  const latestDm = getLastMessageForTarget({
+    messages: msgs,
+    targetId: mockEmployeeB.id,
+    type: 'dm',
+    currentUserId: mockEmployeeA.id
+  });
+  assert.equal(latestDm?.id, 'u2');
 });

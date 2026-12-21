@@ -5,8 +5,8 @@ import {
   getCanonicalUserId,
   isTaskAssignedToUserStrict,
   resolveMemberPrimaryCanonicalId
-} from './userIdentity';
-import { extractClientFromTask, isDemoWorkItem } from './workQueueUtils';
+} from './userIdentity.ts';
+import { extractClientFromTask, isDemoWorkItem } from './workQueueUtils.ts';
 
 export const DEFAULT_SEO_DAILY_COLUMNS: string[] = [
   'اسم العميل / الموقع',

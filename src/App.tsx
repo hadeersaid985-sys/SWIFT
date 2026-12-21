@@ -11,6 +11,7 @@ import { TasksView } from './components/tasks/TasksView';
 import { TeamView } from './components/team/TeamView';
 import { MailView } from './components/mail/MailView';
 import { TeamChatView } from './components/chat/TeamChatView';
+import { FloatingChatButton } from './components/chat/FloatingChatButton';
 import { DealsView } from './components/deals/DealsView';
 import { LeadsView } from './components/leads/LeadsView';
 import { MeetingsView } from './components/meetings/MeetingsView';
@@ -310,7 +311,13 @@ const AppContent: React.FC = () => {
         />
 
         {/* Content Body */}
-        <main className="flex-1 overflow-y-auto p-2.5 sm:p-5 pb-28 sm:pb-24 md:pb-5 scrollbar-thin">
+        <main
+          className={
+            effectiveTab === 'chat'
+              ? 'flex-1 min-h-0 flex flex-col overflow-hidden p-1.5 sm:p-3 pb-[4.5rem] md:pb-3'
+              : 'flex-1 overflow-y-auto p-2.5 sm:p-5 pb-28 sm:pb-24 md:pb-5 scrollbar-thin'
+          }
+        >
           {/* Employee only sees personal work queue, tasks, meetings, calls, mail, renewals, chat, and profile */}
           {!isManager ? (
             <>
@@ -382,6 +389,9 @@ const AppContent: React.FC = () => {
           onOpenMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
           isMenuOpen={isMobileMenuOpen}
         />
+
+        {/* Desktop Floating Bottom Chat Button with live unread count */}
+        <FloatingChatButton />
 
         {/* Bottom subtle status bar (Desktop only) */}
         <footer className="hidden md:flex h-7 bg-white border-t border-slate-200/90 px-4 items-center justify-between text-[11px] text-slate-400 shrink-0">
