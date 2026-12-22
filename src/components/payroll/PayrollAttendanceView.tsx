@@ -37,6 +37,7 @@ import { useCRM } from '../../context/CRMContext';
 import { TeamMember, AttendanceRecord, AttendanceStatus, CompanyExpense, MonthlyPayrollRecord } from '../../types/crm';
 import confetti from 'canvas-confetti';
 import { formatSystemTimeAr } from '../../utils/timeUtils';
+import { isMatchingAttendanceUser } from '../../utils/attendanceSyncLogic';
 
 export const PayrollAttendanceView: React.FC = () => {
   const {
@@ -150,7 +151,8 @@ export const PayrollAttendanceView: React.FC = () => {
   // 2. PAYROLL & ATTENDANCE CALCULATIONS FOR THE MONTH
   // Helper: compute monthly attendance stats for a member
   const getMemberMonthStats = (memberId: string, memberSalary = 7500) => {
-    const records = attendanceRecords.filter(r => r.memberId === memberId);
+    const memberObj = team.find(m => m.id === memberId) || { id: memberId };
+    const records = attendanceRecords.filter(r => isMatchingAttendanceUser(r, memberObj));
     const presentCount = records.filter(r => r.status === 'present').length;
     const lateRecords = records.filter(r => r.status === 'late' && !r.isExcused);
     const lateMinutes = lateRecords.reduce((sum, r) => sum + (r.lateMinutes || 30), 0);
@@ -222,16 +224,19 @@ export const PayrollAttendanceView: React.FC = () => {
     );
   }, [team, searchQuery]);
 
-  // Today's attendance for the selected date
+  // Today's attendance for the selected date (canonical matching across mobile & PC)
   const selectedDateAttendanceMap = useMemo(() => {
     const map: Record<string, AttendanceRecord> = {};
-    attendanceRecords
-      .filter(r => r.date === selectedDate)
-      .forEach(r => {
-        map[r.memberId] = r;
-      });
+    const dayRecords = attendanceRecords.filter(r => r.date === selectedDate);
+    dayRecords.forEach(r => {
+      map[r.memberId] = r;
+      const matchedMember = team.find(m => isMatchingAttendanceUser(r, m));
+      if (matchedMember) {
+        map[matchedMember.id] = r;
+      }
+    });
     return map;
-  }, [attendanceRecords, selectedDate]);
+  }, [attendanceRecords, selectedDate, team]);
 
   // Handlers
   const handleQuickPresentAll = () => {
@@ -239,6 +244,7 @@ export const PayrollAttendanceView: React.FC = () => {
     const newRecords = team.map(m => ({
       memberId: m.id,
       memberName: m.name,
+      employeeCode: m.employeeCode,
       date: selectedDate,
       status: 'present' as AttendanceStatus,
       checkInTime: nowTime || '09:00',
@@ -258,6 +264,7 @@ export const PayrollAttendanceView: React.FC = () => {
     recordAttendance({
       memberId: member.id,
       memberName: member.name,
+      employeeCode: member.employeeCode,
       date: selectedDate,
       status,
       checkInTime: status === 'present' ? nowTime || '09:00' : status === 'late' ? nowTime || '09:35' : undefined,
@@ -353,6 +360,7 @@ export const PayrollAttendanceView: React.FC = () => {
       recordAttendance({
         memberId: attendanceForm.memberId,
         memberName: targetMember.name,
+        employeeCode: targetMember.employeeCode,
         date: attendanceForm.date,
         status: attendanceForm.status,
         checkInTime: attendanceForm.checkInTime,

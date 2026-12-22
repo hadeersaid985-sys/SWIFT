@@ -12,6 +12,7 @@ import { useCRM } from '../../context/CRMContext';
 import { AttendanceRecord } from '../../types/crm';
 
 import { getSystemDateString, formatSystemTimeAr } from '../../utils/timeUtils';
+import { isMatchingAttendanceUser } from '../../utils/attendanceSyncLogic';
 
 export const QuickAttendanceWidget: React.FC = () => {
   const { currentUser, attendanceRecords, recordAttendance, updateAttendanceRecord } = useCRM();
@@ -22,43 +23,9 @@ export const QuickAttendanceWidget: React.FC = () => {
   const todayStr = getSystemDateString();
   const nowTimeStr = formatSystemTimeAr();
 
-  // Robust canonical alias & employee code matcher across mobile and desktop
-  const isMatchingUser = (r: AttendanceRecord): boolean => {
-    if (!r) return false;
-    if (r.memberId === currentUser.id) return true;
-
-    const aliases: Record<string, string[]> = {
-      'user-mariam': ['user-mariam', 'user-1793097751331', 'user-1793016396281', 'mariam', 'مريم'],
-      'user-islam': ['user-islam', 'user-1793025675186', 'user-1793016178916', 'islam', 'اسلام', 'إسلام'],
-      'user-roaa': ['user-roaa', 'user-1793016462810', 'roaa', 'رواء'],
-      'user-eman': ['user-eman', 'eman', 'eman ashraf', 'ايمان', 'إيمان'],
-      'user-aya': ['user-aya', 'user-1793016503819', 'aya', 'aya gaber', 'آية', 'ايه', 'آيه'],
-      'user-yomna': ['user-yomna', 'yomna', 'يمنى', 'يمنه'],
-      'user-amira': ['user-amira', 'amira', 'اميرة', 'أميرة', 'اميره'],
-      'user-maibel': ['user-maibel', 'maibel', 'مايبل'],
-      'user-1': ['user-1', 'user-admin', 'hadeer', 'hadeer said', 'هدير', 'هدير سعيد', 'admin']
-    };
-
-    const mid = (r.memberId || '').toLowerCase().trim();
-    const cid = (currentUser.id || '').toLowerCase().trim();
-    for (const list of Object.values(aliases)) {
-      if (list.includes(mid) && list.includes(cid)) return true;
-    }
-
-    if (currentUser.employeeCode && r.employeeCode && currentUser.employeeCode === r.employeeCode) {
-      return true;
-    }
-
-    if (currentUser.name && r.memberName && currentUser.name.trim().toLowerCase() === r.memberName.trim().toLowerCase()) {
-      return true;
-    }
-
-    return false;
-  };
-
-  // Find today's record for this user
+  // Find today's record for this user using canonical matcher across mobile and desktop
   const todayRecord = attendanceRecords.find(
-    r => isMatchingUser(r) && r.date === todayStr
+    r => isMatchingAttendanceUser(r, currentUser) && r.date === todayStr
   );
 
   const showToast = (msg: string) => {
@@ -100,7 +67,7 @@ export const QuickAttendanceWidget: React.FC = () => {
   const handleResumeShift = () => {
     if (!todayRecord) return;
     updateAttendanceRecord(todayRecord.id, {
-      checkOutTime: undefined,
+      checkOutTime: null as any,
       notes: (todayRecord.notes ? todayRecord.notes + ' • ' : '') + `تم استئناف الدوام`
     });
 

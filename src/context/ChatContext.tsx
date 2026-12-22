@@ -101,6 +101,7 @@ const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
 const CHAT_STORAGE_KEY = 'swiftmynd_team_chat_messages_v2';
 const CHANNELS_STORAGE_KEY = 'swiftmynd_team_chat_channels_v2';
+const CHAT_OUTBOX_STORAGE_KEY = 'swiftmynd_team_chat_outbox_v1';
 const SOUND_STORAGE_KEY = 'swiftmynd_chat_sound_enabled';
 const READ_TARGETS_PREFIX = 'swiftmynd_chat_read_targets_';
 
@@ -137,7 +138,41 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const hasReceivedFirestoreMessagesRef = useRef<boolean>(false);
   const deletedMessageIdsRef = useRef<Set<string>>(new Set());
   const deletedChannelIdsRef = useRef<Set<string>>(new Set());
-  const pendingOutboxRef = useRef<Array<{ kind: 'message'; data: ChatMessage } | { kind: 'channel'; data: ChatChannel }>>([]);
+  const pendingOutboxRef = useRef<Array<{ kind: 'message'; data: ChatMessage } | { kind: 'channel'; data: ChatChannel }>>((() => {
+    try {
+      const saved = localStorage.getItem(CHAT_OUTBOX_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  })());
+
+  const persistOutbox = useCallback(() => {
+    try {
+      if (pendingOutboxRef.current.length === 0) {
+        localStorage.removeItem(CHAT_OUTBOX_STORAGE_KEY);
+      } else {
+        localStorage.setItem(CHAT_OUTBOX_STORAGE_KEY, JSON.stringify(pendingOutboxRef.current));
+      }
+    } catch {}
+  }, []);
+
+  const enqueueOutboxItem = useCallback((item: { kind: 'message'; data: ChatMessage } | { kind: 'channel'; data: ChatChannel }) => {
+    const id = item.data?.id;
+    if (!id) return;
+    pendingOutboxRef.current = [
+      ...pendingOutboxRef.current.filter(x => !(x.kind === item.kind && x.data?.id === id)),
+      item
+    ];
+    persistOutbox();
+  }, [persistOutbox]);
+
+  const removeOutboxItem = useCallback((kind: 'message' | 'channel', id: string) => {
+    pendingOutboxRef.current = pendingOutboxRef.current.filter(x => !(x.kind === kind && x.data?.id === id));
+    persistOutbox();
+  }, [persistOutbox]);
 
   // Channels state (default public channels + synced custom groups + self-chat channels)
   const [channels, setChannels] = useState<ChatChannel[]>(() => {
@@ -360,7 +395,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const flushPendingOutbox = async () => {
       if (pendingOutboxRef.current.length === 0) return;
       const queue = [...pendingOutboxRef.current];
-      pendingOutboxRef.current = [];
+      const remaining: typeof queue = [];
       for (const item of queue) {
         if (disposed) return;
         try {
@@ -371,16 +406,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body)
           });
-          if (!res.ok) pendingOutboxRef.current.push(item);
+          if (!res.ok) remaining.push(item);
         } catch {
-          pendingOutboxRef.current.push(item);
+          remaining.push(item);
         }
       }
+      pendingOutboxRef.current = remaining;
+      persistOutbox();
     };
 
     const fetchServerChat = async (isInitial = false) => {
       try {
-        const res = await fetch('/api/chat', { cache: 'no-store' });
+        const res = await fetch('/api/chat?_t=' + Date.now(), {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+        });
         if (!res.ok || disposed) return;
         const data = await res.json();
         if (disposed) return;
@@ -423,7 +463,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
     };
-    void fetchServerChat(true);
+    void flushPendingOutbox().finally(() => {
+      if (!disposed) void fetchServerChat(true);
+    });
 
     // SSE stream with automatic reconnect on mobile network switch / sleep
     let eventSource: EventSource | null = null;
@@ -573,12 +615,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('pageshow', handleWakeSync);
     document.addEventListener('visibilitychange', handleWakeSync);
 
-    // Polling fallback every 5s when tab is visible (guarantees delivery even if mobile proxy buffers SSE)
+    // Polling fallback every 3s when tab is visible (guarantees delivery even if mobile proxy buffers SSE)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void flushPendingOutbox();
       void fetchServerChat(false);
-    }, 5000);
+    }, 3000);
 
     // Firestore real-time listeners (first snapshot primes notifiedIdsRef to avoid old-message notification spam)
     const unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
@@ -610,7 +652,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (typeof unsubscribeMessages === 'function') unsubscribeMessages();
       if (typeof unsubscribeChannels === 'function') unsubscribeChannels();
     };
-  }, [isAuthenticated, currentUser?.id, maybeNotifyIncoming]);
+  }, [isAuthenticated, currentUser?.id, maybeNotifyIncoming, persistOutbox]);
 
   // Persist messages & channels to localStorage
   useEffect(() => {
@@ -900,17 +942,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       playTone();
     }
 
+    enqueueOutboxItem({ kind: 'message', data: newMessage });
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: newMessage })
     })
       .then(res => {
-        if (!res.ok) pendingOutboxRef.current.push({ kind: 'message', data: newMessage });
+        if (res.ok) removeOutboxItem('message', newMessage.id);
       })
       .catch(err => {
         console.warn('[Chat] Server broadcast queued for retry:', err);
-        pendingOutboxRef.current.push({ kind: 'message', data: newMessage });
       });
 
     try {
@@ -918,7 +960,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (e) {
       console.warn('Firestore chat save fallback to local:', e);
     }
-  }, [currentUser, soundEnabled, team]);
+  }, [currentUser, soundEnabled, team, enqueueOutboxItem, removeOutboxItem]);
 
   // Edit a sent message (sender only, synced via Server SSE + Firestore)
   const editMessage = useCallback(async (messageId: string, newText: string) => {
@@ -939,6 +981,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
 
+    enqueueOutboxItem({ kind: 'message', data: updatedMsg });
     fetch('/api/chat/edit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -949,11 +992,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
     })
       .then(res => {
-        if (!res.ok) pendingOutboxRef.current.push({ kind: 'message', data: updatedMsg });
+        if (res.ok) removeOutboxItem('message', updatedMsg.id);
       })
       .catch(err => {
         console.warn('[Chat] Server edit queued for retry:', err);
-        pendingOutboxRef.current.push({ kind: 'message', data: updatedMsg });
       });
 
     try {
@@ -961,7 +1003,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (e) {
       console.warn('Firestore chat edit fallback:', e);
     }
-  }, [currentUser]);
+  }, [currentUser, enqueueOutboxItem, removeOutboxItem]);
 
   // Add / Toggle reaction (side effects run outside React state updater)
   const addReaction = useCallback(async (messageId: string, emoji: string) => {
@@ -1039,20 +1081,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const persistChannel = useCallback(async (channel: ChatChannel) => {
     deletedChannelIdsRef.current.delete(channel.id);
     setChannels(prev => mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, [channel], deletedChannelIdsRef.current));
+    enqueueOutboxItem({ kind: 'channel', data: channel });
     fetch('/api/chat/channels', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel })
     })
       .then(res => {
-        if (!res.ok) pendingOutboxRef.current.push({ kind: 'channel', data: channel });
+        if (res.ok) removeOutboxItem('channel', channel.id);
       })
       .catch(err => {
         console.warn('[Chat] Save channel queued for retry:', err);
-        pendingOutboxRef.current.push({ kind: 'channel', data: channel });
       });
     await saveChatChannelToFirestore(channel).catch(() => {});
-  }, []);
+  }, [enqueueOutboxItem, removeOutboxItem]);
 
   // Create public channel
   const createChannel = useCallback((newChan: Omit<ChatChannel, 'createdAt' | 'createdById'>) => {

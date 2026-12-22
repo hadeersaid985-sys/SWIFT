@@ -10,6 +10,7 @@ import {
   deleteDoc,
   onSnapshot,
   query,
+  orderBy,
   limit,
   getDocs,
   writeBatch,
@@ -108,6 +109,7 @@ function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string):
       isFirestorePaused = false;
       loggedOfflineNotice = false;
       void enableNetwork(db).catch(() => {});
+      connectionReadyPromise = testConnection();
     });
   }
 }
@@ -238,15 +240,21 @@ async function testConnection(): Promise<boolean> {
   }
 }
 
-const connectionReadyPromise: Promise<boolean> = testConnection();
+let connectionReadyPromise: Promise<boolean> = testConnection();
 
 // Collection references
 const TASKS_COLLECTION = 'tasks';
 const DELETED_TASKS_COLLECTION = 'deletedTasks';
 const NOTIFICATIONS_COLLECTION = 'notifications';
 const CLIENT_RENEWALS_COLLECTION = 'clientRenewals';
-const DEFAULT_COLLECTION_LIMIT = 500;
-const SMALL_COLLECTION_LIMIT = 150;
+const DEFAULT_COLLECTION_LIMIT = 200;
+const SMALL_COLLECTION_LIMIT = 60;
+const CHAT_MESSAGES_LIMIT = 120;
+const ATTENDANCE_LIMIT = 150;
+const TASKS_LIMIT = 250;
+const DELETED_ITEMS_LIMIT = 100;
+const NOTIFICATIONS_LIMIT = 50;
+const TEAM_LIMIT = 50;
 
 /**
  * Save / Update a task in Firestore in real-time
@@ -348,7 +356,7 @@ export async function restoreTaskInFirestore(taskId: string, taskData: Task): Pr
  */
 export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (err: any) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    const q = query(collection(db, TASKS_COLLECTION), limit(TASKS_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -371,7 +379,7 @@ export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (er
  */
 export function onDeletedTasksSnapshot(onUpdate: (tasks: Task[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, DELETED_TASKS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    const q = query(collection(db, DELETED_TASKS_COLLECTION), limit(DELETED_ITEMS_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -410,7 +418,7 @@ export async function saveNotificationToFirestore(notification: AppNotification)
  */
 export function onNotificationsSnapshot(onUpdate: (notifications: AppNotification[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, NOTIFICATIONS_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
+    const q = query(collection(db, NOTIFICATIONS_COLLECTION), limit(NOTIFICATIONS_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -548,7 +556,7 @@ export async function deleteChatMessageFromFirestore(msgId: string): Promise<voi
  */
 export function onChatMessagesSnapshot(onUpdate: (messages: ChatMessage[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, CHAT_MESSAGES_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    const q = query(collection(db, CHAT_MESSAGES_COLLECTION), orderBy('timestamp', 'desc'), limit(CHAT_MESSAGES_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -814,7 +822,7 @@ export async function deleteTeamMemberFromFirestore(memberId: string): Promise<v
  */
 export function onTeamMembersSnapshot(onUpdate: (team: TeamMember[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, TEAM_COLLECTION), limit(SMALL_COLLECTION_LIMIT));
+    const q = query(collection(db, TEAM_COLLECTION), limit(TEAM_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -870,12 +878,16 @@ export async function saveAttendanceToFirestore(record: AttendanceRecord): Promi
   try {
     const recordRef = doc(db, ATTENDANCE_COLLECTION, record.id);
     const cleanPayload: any = { ...record };
+    if (cleanPayload.checkOutTime === null || cleanPayload.clearCheckOutTime === true) {
+      cleanPayload.checkOutTime = deleteField();
+    }
+    delete cleanPayload.clearCheckOutTime;
     Object.keys(cleanPayload).forEach(key => {
       if (cleanPayload[key] === undefined) {
         delete cleanPayload[key];
       }
     });
-    cleanPayload.updatedAt = new Date().toISOString();
+    cleanPayload.updatedAt = record.updatedAt || new Date().toISOString();
     await setDoc(recordRef, cleanPayload, { merge: true });
     console.log(`[Firebase] Attendance record for ${record.memberName} (${record.date}) synced to Firestore`);
   } catch (error) {
@@ -901,7 +913,7 @@ export async function deleteAttendanceFromFirestore(recordId: string): Promise<v
  */
 export function onAttendanceSnapshot(onUpdate: (records: AttendanceRecord[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, ATTENDANCE_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    const q = query(collection(db, ATTENDANCE_COLLECTION), orderBy('date', 'desc'), limit(ATTENDANCE_LIMIT));
     return onSnapshot(
       q,
       snapshot => {
@@ -1073,7 +1085,7 @@ export function onLeadsSnapshot(onUpdate: (leads: Lead[]) => void) {
  */
 export function onDeletedLeadsSnapshot(onUpdate: (deletedIds: string[]) => void) {
   return subscribeWhenReady(() => {
-    const q = query(collection(db, DELETED_LEADS_COLLECTION), limit(DEFAULT_COLLECTION_LIMIT));
+    const q = query(collection(db, DELETED_LEADS_COLLECTION), limit(DELETED_ITEMS_LIMIT));
     return onSnapshot(
       q,
       snapshot => {

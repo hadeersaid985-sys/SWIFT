@@ -118,3 +118,91 @@ test('mergeAttendanceLists handles distinct employees and preserves both', () =>
   assert.ok(foundMariam);
   assert.ok(foundIslam);
 });
+
+test('mergeAttendanceLists keeps newer check-in/out when stale record arrives later', () => {
+  const freshMobile: AttendanceRecord = {
+    id: 'att-fresh',
+    memberId: 'user-mariam',
+    memberName: 'Mariam',
+    employeeCode: 'SM-106',
+    date: '2026-12-22',
+    status: 'present',
+    checkInTime: '09:05 ص',
+    checkOutTime: '05:10 م',
+    updatedAt: '2026-12-22T15:10:00.000Z'
+  };
+
+  const staleDesktop: AttendanceRecord = {
+    id: 'att-stale',
+    memberId: 'user-1793097751331',
+    memberName: 'Mariam',
+    employeeCode: 'SM-106',
+    date: '2026-12-22',
+    status: 'present',
+    checkInTime: '09:05 ص',
+    updatedAt: '2026-12-22T07:05:00.000Z'
+  };
+
+  const merged = mergeAttendanceLists([freshMobile], [staleDesktop]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].memberId, 'user-mariam');
+  assert.equal(merged[0].checkOutTime, '05:10 م');
+  assert.equal(merged[0].updatedAt, '2026-12-22T15:10:00.000Z');
+});
+
+test('mergeAttendanceLists clears checkOutTime when resuming shift explicitly with null', () => {
+  const checkedOut: AttendanceRecord = {
+    id: 'att-1',
+    memberId: 'user-islam',
+    memberName: 'Islam',
+    employeeCode: 'SM-108',
+    date: '2026-12-22',
+    status: 'present',
+    checkInTime: '09:00 ص',
+    checkOutTime: '04:00 م',
+    updatedAt: '2026-12-22T14:00:00.000Z'
+  };
+
+  const resumed: AttendanceRecord = {
+    ...checkedOut,
+    checkOutTime: null as any,
+    updatedAt: '2026-12-22T14:05:00.000Z'
+  };
+
+  const merged = mergeAttendanceLists([checkedOut], [resumed]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].checkOutTime, undefined);
+  assert.equal(merged[0].checkInTime, '09:00 ص');
+});
+
+test('mergeAttendanceLists deduplicates mobile and desktop records sharing same canonical user and date', () => {
+  const mobileRec: AttendanceRecord = {
+    id: 'att-mobile-99',
+    memberId: 'user-amira',
+    memberName: 'Amira',
+    employeeCode: 'SM-110',
+    date: '2026-12-22',
+    status: 'present',
+    checkInTime: '10:00 ص',
+    updatedAt: '2026-12-22T08:00:00.000Z'
+  };
+
+  const desktopRec: AttendanceRecord = {
+    id: 'att-desktop-11',
+    memberId: 'amira',
+    memberName: 'Amira',
+    date: '2026-12-22',
+    status: 'present',
+    checkInTime: '10:00 ص',
+    checkOutTime: '06:00 م',
+    updatedAt: '2026-12-22T16:00:00.000Z'
+  };
+
+  const merged = mergeAttendanceLists([mobileRec], [desktopRec]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'att-mobile-99');
+  assert.equal(merged[0].memberId, 'user-amira');
+  assert.equal(merged[0].employeeCode, 'SM-110');
+  assert.equal(merged[0].checkOutTime, '06:00 م');
+});
+

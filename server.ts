@@ -7,6 +7,7 @@ import { buildPublicClientPortalPayload, isValidPortalShareToken } from './src/u
 import { deduplicateTeamEmployeeCodes } from './src/utils/userIdentity.ts';
 import { createDefaultSeoExcelTemplate } from './src/utils/seoExcelUtils.ts';
 import { mergeChatMessages, mergeChatChannels } from './src/utils/chatSecurity.ts';
+import { mergeAttendanceLists } from './src/utils/attendanceSyncLogic.ts';
 
 async function startServer() {
   const app = express();
@@ -105,14 +106,33 @@ async function startServer() {
     return deduplicateTeamEmployeeCodes(sanitized);
   }
 
-  // Safe file reader with fallback and automatic sync
+  // Fast in-memory store cache invalidated on external file change or saveData()
+  let cachedStore: any = null;
+  let cachedDataMtimeMs = -1;
+  let cachedLatestMtimeMs = -1;
+
+  function getFileMtime(filePath: string): number {
+    try {
+      return fs.existsSync(filePath) ? fs.statSync(filePath).mtimeMs : -1;
+    } catch {
+      return -1;
+    }
+  }
+
+  // Safe file reader with in-memory caching, fallback, and automatic sync
   function readCurrentData(): any {
     try {
+      const dataMtime = getFileMtime(DATA_FILE);
+      const latestMtime = getFileMtime(LATEST_FILE);
+      if (cachedStore && dataMtime === cachedDataMtimeMs && latestMtime === cachedLatestMtimeMs) {
+        return cachedStore;
+      }
+
       let parsed: any = {};
-      if (fs.existsSync(DATA_FILE)) {
+      if (dataMtime >= 0) {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
         parsed = JSON.parse(raw);
-      } else if (fs.existsSync(LATEST_FILE)) {
+      } else if (latestMtime >= 0) {
         const raw = fs.readFileSync(LATEST_FILE, 'utf-8');
         parsed = JSON.parse(raw);
         fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
@@ -169,12 +189,10 @@ async function startServer() {
           }
 
           if (Array.isArray(latestParsed.attendanceRecords) && latestParsed.attendanceRecords.length > 0) {
-            const currentAttMap = new Map<string, any>((parsed.attendanceRecords || []).map((a: any) => [a.id || `${a.memberId}_${a.date}`, a]));
-            latestParsed.attendanceRecords.forEach((a: any) => {
-              const key = a.id || `${a.memberId}_${a.date}`;
-              currentAttMap.set(key, { ...(currentAttMap.get(key) || {}), ...a });
-            });
-            parsed.attendanceRecords = Array.from(currentAttMap.values());
+            parsed.attendanceRecords = mergeAttendanceLists(
+              Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
+              latestParsed.attendanceRecords
+            );
           }
 
           if (Array.isArray(latestParsed.meetings) && latestParsed.meetings.length > 0) {
@@ -404,14 +422,17 @@ async function startServer() {
           }));
       }
       parsed.team = sanitizeTeam(parsed.team || []);
+      cachedStore = parsed;
+      cachedDataMtimeMs = getFileMtime(DATA_FILE);
+      cachedLatestMtimeMs = getFileMtime(LATEST_FILE);
       return parsed;
     } catch (e) {
       console.error('[SWIFTMYND] Error reading data store:', e);
     }
-    return {};
+    return cachedStore || {};
   }
 
-  // Safe file writer to both data-store and latest-data
+  // Safe file writer to both data-store and latest-data (updates cache immediately)
   function saveData(data: any): boolean {
     try {
       data.updatedAt = new Date().toISOString();
@@ -421,6 +442,9 @@ async function startServer() {
       const serialized = JSON.stringify(data, null, 2);
       fs.writeFileSync(DATA_FILE, serialized, 'utf-8');
       fs.writeFileSync(LATEST_FILE, serialized, 'utf-8');
+      cachedStore = data;
+      cachedDataMtimeMs = getFileMtime(DATA_FILE);
+      cachedLatestMtimeMs = getFileMtime(LATEST_FILE);
       return true;
     } catch (e) {
       console.error('[SWIFTMYND] Error writing data store:', e);
@@ -461,10 +485,13 @@ async function startServer() {
   app.get('/api/live-sync', (req, res) => {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-cache, no-store, no-transform',
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no'
     });
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
 
     res.write('retry: 2000\n\n');
     res.write(`data: ${JSON.stringify({ type: 'CONNECTED', timestamp: new Date().toISOString() })}\n\n`);
@@ -535,67 +562,54 @@ async function startServer() {
   // Atomic Attendance Check-In / Check-Out / Mutation (Instant cross-device 0ms broadcast)
   app.post('/api/attendance', (req, res) => {
     try {
-      const { record, records } = req.body;
+      const { record, records } = req.body || {};
       const current = readCurrentData();
-      let list: any[] = current.attendanceRecords || [];
-      const attMap = new Map<string, any>(list.map((r: any) => [r.id || `${r.memberId}_${r.date}`, r]));
+      const existingList: any[] = Array.isArray(current.attendanceRecords) ? current.attendanceRecords : [];
 
       const itemsToMerge = Array.isArray(records) ? records : (record ? [record] : []);
       if (itemsToMerge.length === 0) {
         return res.status(400).json({ error: 'record or records required' });
       }
 
-      itemsToMerge.forEach((rec: any) => {
-        if (!rec) return;
-        // Normalize member ID if Mariam or Islam
-        const mid = (rec.memberId || '').toLowerCase();
-        if (mid === 'user-1793097751331' || mid === 'user-1793016396281' || mid === 'mariam') {
-          rec.memberId = 'user-mariam';
-          rec.employeeCode = rec.employeeCode || 'SM-106';
-        }
-        if (mid === 'user-1793025675186' || mid === 'user-1793016178916' || mid === 'islam') {
-          rec.memberId = 'user-islam';
-          rec.employeeCode = rec.employeeCode || 'SM-108';
-        }
-
-        // Primary key lookup by id OR by (memberId + date) OR (employeeCode + date)
-        const primaryKey = rec.id || `${rec.memberId}_${rec.date}`;
-        let matchedKey = primaryKey;
-        for (const [key, existing] of attMap.entries()) {
-          if (
-            (rec.id && existing.id === rec.id) ||
-            (existing.memberId === rec.memberId && existing.date === rec.date) ||
-            (existing.employeeCode && rec.employeeCode && existing.employeeCode === rec.employeeCode && existing.date === rec.date)
-          ) {
-            matchedKey = key;
-            break;
+      const nowIso = new Date().toISOString();
+      const preparedIncoming = itemsToMerge
+        .filter((rec: any) => Boolean(rec && rec.date && (rec.memberId || rec.employeeCode || rec.memberName)))
+        .map((rec: any) => {
+          const normalized = { ...rec };
+          const mid = String(normalized.memberId || '').toLowerCase();
+          if (mid === 'user-1793097751331' || mid === 'user-1793016396281' || mid === 'mariam') {
+            normalized.memberId = 'user-mariam';
+            normalized.employeeCode = normalized.employeeCode || 'SM-106';
           }
-        }
+          if (mid === 'user-1793025675186' || mid === 'user-1793016178916' || mid === 'islam') {
+            normalized.memberId = 'user-islam';
+            normalized.employeeCode = normalized.employeeCode || 'SM-108';
+          }
+          if (!normalized.id) {
+            normalized.id = 'att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4);
+          }
+          normalized.updatedAt = normalized.updatedAt || nowIso;
+          return normalized;
+        });
 
-        const existing = attMap.get(matchedKey) || {};
-        const mergedItem = {
-          ...existing,
-          ...rec,
-          id: existing.id || rec.id || ('att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
-          updatedAt: new Date().toISOString()
-        };
-        attMap.set(matchedKey, mergedItem);
-      });
+      if (preparedIncoming.length === 0) {
+        return res.status(400).json({ error: 'Valid attendance record(s) required' });
+      }
 
-      current.attendanceRecords = Array.from(attMap.values());
+      current.attendanceRecords = mergeAttendanceLists(existingList, preparedIncoming);
       saveData(current);
-      console.log(`[SWIFTMYND] Attendance synced across devices: ${itemsToMerge.length} record(s)`);
+      console.log(`[SWIFTMYND] Attendance synced across devices: ${preparedIncoming.length} record(s)`);
 
       broadcastLiveSync({
         type: 'ATTENDANCE_MUTATION',
-        record: record || itemsToMerge[0],
+        record: preparedIncoming[0],
         attendanceRecords: current.attendanceRecords,
         updatedAt: current.updatedAt
       });
 
       return res.json({
         success: true,
-        record: record || itemsToMerge[0],
+        record: preparedIncoming[0],
         attendanceRecords: current.attendanceRecords,
         updatedAt: current.updatedAt
       });
@@ -1997,16 +2011,10 @@ async function startServer() {
           }));
       }
 
-      // Smart merge attendance records: preserve existing, update or append incoming
-      let mergedAttendance = currentData.attendanceRecords || [];
+      // Smart merge attendance records: canonical slot matching with newest updatedAt winning
+      let mergedAttendance = Array.isArray(currentData.attendanceRecords) ? currentData.attendanceRecords : [];
       if (Array.isArray(incoming.attendanceRecords)) {
-        const attMap = new Map<string, any>(mergedAttendance.map((a: any) => [a.id || `${a.memberId}_${a.date}`, a]));
-        incoming.attendanceRecords.forEach((a: any) => {
-          if (!a) return;
-          const key = a.id || `${a.memberId}_${a.date}`;
-          attMap.set(key, { ...(attMap.get(key) || {}), ...a });
-        });
-        mergedAttendance = Array.from(attMap.values());
+        mergedAttendance = mergeAttendanceLists(mergedAttendance, incoming.attendanceRecords);
       }
 
       // Smart merge meetings: union by ID
@@ -2057,6 +2065,26 @@ async function startServer() {
       }
       const mergedSeoDailyEntries = Array.from(seoEntriesMap.values());
 
+      const delChatMsgSet = new Set<string>([
+        ...(Array.isArray(currentData.deletedChatMessageIds) ? currentData.deletedChatMessageIds : []),
+        ...(Array.isArray(incoming.deletedChatMessageIds) ? incoming.deletedChatMessageIds : [])
+      ]);
+      const mergedChatMessages = mergeChatMessages(
+        Array.isArray(currentData.chatMessages) ? currentData.chatMessages : [],
+        Array.isArray(incoming.chatMessages) ? incoming.chatMessages : [],
+        { deletedIds: delChatMsgSet }
+      );
+      const delChatChSet = new Set<string>([
+        ...(Array.isArray(currentData.deletedChatChannelIds) ? currentData.deletedChatChannelIds : []),
+        ...(Array.isArray(incoming.deletedChatChannelIds) ? incoming.deletedChatChannelIds : [])
+      ]);
+      const mergedChatChannels = mergeChatChannels(
+        [],
+        Array.isArray(currentData.chatChannels) ? currentData.chatChannels : [],
+        Array.isArray(incoming.chatChannels) ? incoming.chatChannels : [],
+        delChatChSet
+      );
+
       const merged = {
         ...currentData,
         ...incoming,
@@ -2075,7 +2103,11 @@ async function startServer() {
         marketingBoards: mergedMarketingBoards,
         seoTeamMemberIds: mergedSeoTeamIds,
         seoExcelTemplate: mergedSeoTemplate,
-        seoDailyEntries: mergedSeoDailyEntries
+        seoDailyEntries: mergedSeoDailyEntries,
+        chatMessages: mergedChatMessages,
+        chatChannels: mergedChatChannels,
+        deletedChatMessageIds: Array.from(delChatMsgSet),
+        deletedChatChannelIds: Array.from(delChatChSet)
       };
 
       saveData(merged);

@@ -8,6 +8,11 @@ import {
   toLocalDateKey
 } from '../utils/crmPowerFeatures';
 import {
+  isSameAttendanceSlot,
+  mergeAttendanceLists,
+  normalizeAttendanceMemberId
+} from '../utils/attendanceSyncLogic';
+import {
   Task,
   TaskStatus,
   TaskPriority,
@@ -1870,47 +1875,103 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(attendanceRecords));
   }, [attendanceRecords]);
 
+  const attendanceRecordsRef = useRef<AttendanceRecord[]>(attendanceRecords);
+  attendanceRecordsRef.current = attendanceRecords;
+  const ATTENDANCE_OUTBOX_KEY = `${LOCAL_STORAGE_PREFIX}attendance_outbox_v1`;
+
+  const enqueuePendingAttendance = (record: AttendanceRecord) => {
+    try {
+      const raw = safeStorage.getItem(ATTENDANCE_OUTBOX_KEY);
+      const list: AttendanceRecord[] = raw ? JSON.parse(raw) : [];
+      const merged = mergeAttendanceLists(Array.isArray(list) ? list : [], [record]);
+      safeStorage.setItem(ATTENDANCE_OUTBOX_KEY, JSON.stringify(merged));
+    } catch {}
+  };
+
+  const removePendingAttendance = (recordId: string) => {
+    try {
+      const raw = safeStorage.getItem(ATTENDANCE_OUTBOX_KEY);
+      if (!raw) return;
+      const list: AttendanceRecord[] = JSON.parse(raw);
+      if (!Array.isArray(list)) return;
+      const next = list.filter(r => r && r.id !== recordId);
+      if (next.length === 0) safeStorage.removeItem(ATTENDANCE_OUTBOX_KEY);
+      else safeStorage.setItem(ATTENDANCE_OUTBOX_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
+  const flushPendingAttendanceOutbox = async () => {
+    try {
+      const raw = safeStorage.getItem(ATTENDANCE_OUTBOX_KEY);
+      if (!raw) return;
+      const list: AttendanceRecord[] = JSON.parse(raw);
+      if (!Array.isArray(list) || list.length === 0) return;
+      const res = await fetch('/api/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records: list })
+      });
+      if (res.ok) {
+        safeStorage.removeItem(ATTENDANCE_OUTBOX_KEY);
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.attendanceRecords)) {
+          setAttendanceRecords(prev => {
+            const merged = mergeAttendanceLists(prev, data.attendanceRecords);
+            attendanceRecordsRef.current = merged;
+            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
+            return merged;
+          });
+        }
+      }
+    } catch {}
+  };
+
   const recordAttendance = (recordData: Omit<AttendanceRecord, 'id' | 'createdAt'>) => {
     lastLocalMutationTimeRef.current = Date.now();
     const todayStr = recordData.date || getSystemDateString();
+    const nowIso = new Date().toISOString();
+    const canonicalMemberId = normalizeAttendanceMemberId(recordData.memberId) || recordData.memberId;
+    const targetMember = team.find(
+      m => normalizeAttendanceMemberId(m.id) === canonicalMemberId || m.id === recordData.memberId
+    );
+    const resolvedEmployeeCode = (recordData.employeeCode || targetMember?.employeeCode || '').trim() || undefined;
+
+    const existing = attendanceRecordsRef.current.find(r =>
+      isSameAttendanceSlot(r, {
+        memberId: canonicalMemberId,
+        memberName: recordData.memberName,
+        employeeCode: resolvedEmployeeCode,
+        date: todayStr
+      })
+    );
+
     const fullRecord: AttendanceRecord = {
-      id: 'att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      employeeCode: currentUser?.employeeCode,
+      ...(existing || {}),
       ...recordData,
-      date: todayStr
+      id: existing?.id || ('att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
+      memberId: canonicalMemberId,
+      employeeCode: resolvedEmployeeCode,
+      date: todayStr,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso
     };
 
-    setAttendanceRecords(prev => {
-      const existingIdx = prev.findIndex(r =>
-        (r.memberId === recordData.memberId || (r.employeeCode && recordData.employeeCode && r.employeeCode === recordData.employeeCode)) &&
-        r.date === todayStr
-      );
-      let updated: AttendanceRecord[];
-      if (existingIdx !== -1) {
-        updated = [...prev];
-        const existing = updated[existingIdx];
-        updated[existingIdx] = {
-          ...existing,
-          ...fullRecord,
-          id: existing.id // preserve original id
-        };
-      } else {
-        updated = [fullRecord, ...prev];
-      }
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(updated));
-      return updated;
-    });
+    const nextList = mergeAttendanceLists(attendanceRecordsRef.current, [fullRecord]);
+    attendanceRecordsRef.current = nextList;
+    setAttendanceRecords(nextList);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(nextList));
 
-    // Real-time server sync (instant 0ms cross-device SSE broadcast)
-    try {
-      fetch('/api/attendance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ record: fullRecord })
-      }).catch(() => {});
-    } catch {}
+    // Real-time server sync with persistent retry outbox for flaky mobile connections
+    enqueuePendingAttendance(fullRecord);
+    fetch('/api/attendance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ record: fullRecord })
+    })
+      .then(res => {
+        if (res.ok) removePendingAttendance(fullRecord.id);
+      })
+      .catch(() => {});
 
     // Cloud Firestore persistence & real-time sync
     saveAttendanceToFirestore(fullRecord);
@@ -1921,36 +1982,50 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const batchMarkAttendance = (records: Omit<AttendanceRecord, 'id' | 'createdAt'>[]) => {
     lastLocalMutationTimeRef.current = Date.now();
     const todayStr = getSystemDateString();
-    const fullRecords: AttendanceRecord[] = records.map(newRec => ({
-      id: 'att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      ...newRec,
-      date: newRec.date || todayStr
-    }));
-
-    setAttendanceRecords(prev => {
-      const updated = [...prev];
-      fullRecords.forEach(newRec => {
-        const idx = updated.findIndex(r => r.memberId === newRec.memberId && r.date === newRec.date);
-        if (idx !== -1) {
-          updated[idx] = { ...updated[idx], ...newRec, id: updated[idx].id };
-        } else {
-          updated.unshift(newRec);
-        }
-      });
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(updated));
-      return updated;
+    const nowIso = new Date().toISOString();
+    const fullRecords: AttendanceRecord[] = records.map(newRec => {
+      const targetDate = newRec.date || todayStr;
+      const canonicalMemberId = normalizeAttendanceMemberId(newRec.memberId) || newRec.memberId;
+      const targetMember = team.find(
+        m => normalizeAttendanceMemberId(m.id) === canonicalMemberId || m.id === newRec.memberId
+      );
+      const resolvedCode = (newRec.employeeCode || targetMember?.employeeCode || '').trim() || undefined;
+      const existing = attendanceRecordsRef.current.find(r =>
+        isSameAttendanceSlot(r, {
+          memberId: canonicalMemberId,
+          memberName: newRec.memberName,
+          employeeCode: resolvedCode,
+          date: targetDate
+        })
+      );
+      return {
+        ...(existing || {}),
+        ...newRec,
+        id: existing?.id || ('att-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
+        memberId: canonicalMemberId,
+        employeeCode: resolvedCode,
+        date: targetDate,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso
+      };
     });
 
-    // Real-time server sync
-    try {
-      fetch('/api/attendance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ records: fullRecords })
-      }).catch(() => {});
-    } catch {}
+    const nextList = mergeAttendanceLists(attendanceRecordsRef.current, fullRecords);
+    attendanceRecordsRef.current = nextList;
+    setAttendanceRecords(nextList);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(nextList));
+
+    // Real-time server sync with retry outbox
+    fullRecords.forEach(r => enqueuePendingAttendance(r));
+    fetch('/api/attendance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records: fullRecords })
+    })
+      .then(res => {
+        if (res.ok) fullRecords.forEach(r => removePendingAttendance(r.id));
+      })
+      .catch(() => {});
 
     // Cloud Firestore
     fullRecords.forEach(r => saveAttendanceToFirestore(r));
@@ -1958,41 +2033,58 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logActivity('team', 'تحضير سريع للفريق', `تم تسجيل وتحديث حضور ${records.length} موظف بنجاح`);
   };
 
-  const updateAttendanceRecord = (id: string, updates: Partial<AttendanceRecord>) => {
+  const updateAttendanceRecord = (id: string, updates: Partial<AttendanceRecord> & { checkOutTime?: string | null | undefined }) => {
     lastLocalMutationTimeRef.current = Date.now();
-    let targetRecord: AttendanceRecord | null = null;
-    setAttendanceRecords(prev => {
-      const next = prev.map(r => {
-        if (r.id === id) {
-          const fresh = { ...r, ...updates, updatedAt: new Date().toISOString() };
-          targetRecord = fresh;
-          return fresh;
-        }
-        return r;
-      });
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(next));
-      return next;
-    });
+    const existing = attendanceRecordsRef.current.find(r => r.id === id);
+    if (!existing) return;
 
-    if (targetRecord) {
-      try {
-        fetch('/api/attendance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ record: targetRecord })
-        }).catch(() => {});
-      } catch {}
-      saveAttendanceToFirestore(targetRecord);
+    const nowIso = new Date().toISOString();
+    const wantsClearCheckOut =
+      Object.prototype.hasOwnProperty.call(updates, 'checkOutTime') &&
+      (updates.checkOutTime === undefined || updates.checkOutTime === null || updates.checkOutTime === '');
+
+    const wireRecord: AttendanceRecord & { checkOutTime?: any } = {
+      ...existing,
+      ...updates,
+      id: existing.id,
+      memberId: normalizeAttendanceMemberId(updates.memberId || existing.memberId) || existing.memberId,
+      updatedAt: nowIso
+    };
+    if (wantsClearCheckOut) {
+      wireRecord.checkOutTime = null;
     }
+
+    const cleanLocalRecord: AttendanceRecord = { ...wireRecord };
+    if (wantsClearCheckOut) {
+      delete cleanLocalRecord.checkOutTime;
+    }
+
+    const nextList = mergeAttendanceLists(attendanceRecordsRef.current, [wireRecord as AttendanceRecord]);
+    attendanceRecordsRef.current = nextList;
+    setAttendanceRecords(nextList);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(nextList));
+
+    enqueuePendingAttendance(wireRecord as AttendanceRecord);
+    fetch('/api/attendance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ record: wireRecord })
+    })
+      .then(res => {
+        if (res.ok) removePendingAttendance(wireRecord.id);
+      })
+      .catch(() => {});
+
+    saveAttendanceToFirestore(wireRecord as AttendanceRecord);
   };
 
   const deleteAttendanceRecord = (id: string) => {
     lastLocalMutationTimeRef.current = Date.now();
-    setAttendanceRecords(prev => {
-      const next = prev.filter(r => r.id !== id);
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(next));
-      return next;
-    });
+    removePendingAttendance(id);
+    const nextList = attendanceRecordsRef.current.filter(r => r.id !== id);
+    attendanceRecordsRef.current = nextList;
+    setAttendanceRecords(nextList);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(nextList));
 
     try {
       fetch('/api/attendance/' + id, { method: 'DELETE' }).catch(() => {});
@@ -6213,14 +6305,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       unsubscribeAttendance = onAttendanceSnapshot(remoteAttendance => {
         if (Array.isArray(remoteAttendance) && remoteAttendance.length > 0) {
-          if (Date.now() - lastLocalMutationTimeRef.current < 2000) return;
           setAttendanceRecords(prev => {
-            const map = new Map<string, AttendanceRecord>(prev.map(r => [r.id || `${r.memberId}_${r.date}`, r]));
-            remoteAttendance.forEach(r => {
-              const key = r.id || `${r.memberId}_${r.date}`;
-              map.set(key, { ...(map.get(key) || {}), ...r });
-            });
-            const merged = Array.from(map.values());
+            const merged = mergeAttendanceLists(prev, remoteAttendance);
+            attendanceRecordsRef.current = merged;
             safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
             return merged;
           });
@@ -6316,54 +6403,74 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [isAuthenticated]);
 
-  // Real-time zero-latency sync via Server-Sent Events (SSE)
+  // Keep fresh refs for SSE live-sync handler to avoid stale closures
+  const sseCurrentUserRef = useRef(currentUser);
+  sseCurrentUserRef.current = currentUser;
+  const sseIsManagerRef = useRef(isManager);
+  sseIsManagerRef.current = isManager;
+
+  // Real-time zero-latency sync via Server-Sent Events (SSE) with automatic mobile wake-up reconnect
   useEffect(() => {
+    let disposed = false;
     let eventSource: EventSource | null = null;
-    try {
-      eventSource = new EventSource('/api/live-sync');
-      eventSource.onmessage = (event) => {
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connectSSE = () => {
+      if (disposed) return;
+      if (eventSource) {
         try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'TASK_MUTATION' || payload.type === 'FULL_SYNC') {
-            const serverDeletedSet = new Set((payload.deletedTasks || []).map((t: any) => t.id));
-            
-            // Check if incoming task is newly assigned or mentions currentUser
-            if (payload.task && currentUser) {
-              const incomingTask = payload.task;
-              const isAssigned = isTaskAssignedToUser(incomingTask, currentUser);
-              const isMentioned = Array.isArray(incomingTask.mentionedUserIds) &&
-                incomingTask.mentionedUserIds.some((mId: string) => isTaskAssignedToUser({ assignedToId: mId } as any, currentUser));
-              const isCreatedByOther = incomingTask.createdBy !== currentUser.name && incomingTask.creatorId !== currentUser.id;
+          eventSource.close();
+        } catch {}
+        eventSource = null;
+      }
+      try {
+        const es = new EventSource('/api/live-sync');
+        eventSource = es;
+        es.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            const activeUser = sseCurrentUserRef.current;
+            const activeIsManager = sseIsManagerRef.current;
+            if (payload.type === 'TASK_MUTATION' || payload.type === 'FULL_SYNC') {
+              const serverDeletedSet = new Set((payload.deletedTasks || []).map((t: any) => t.id));
+              
+              // Check if incoming task is newly assigned or mentions activeUser
+              if (payload.task && activeUser) {
+                const incomingTask = payload.task;
+                const isAssigned = isTaskAssignedToUser(incomingTask, activeUser);
+                const isMentioned = Array.isArray(incomingTask.mentionedUserIds) &&
+                  incomingTask.mentionedUserIds.some((mId: string) => isTaskAssignedToUser({ assignedToId: mId } as any, activeUser));
+                const isCreatedByOther = incomingTask.createdBy !== activeUser.name && incomingTask.creatorId !== activeUser.id;
 
-              if (isMentioned && isCreatedByOther) {
-                triggerUniversalNotification({
-                  kind: 'mention',
-                  title: `🔔 منشن لك في مهمة جديدة: ${incomingTask.title}`,
-                  body: `قام ${incomingTask.createdBy || 'عضو الفريق'} بذكرك في مهمة "${incomingTask.title}"`,
-                  senderName: incomingTask.createdBy || 'إدارة المهام',
-                  taskId: incomingTask.id,
-                  data: incomingTask
-                });
-              } else if (isAssigned && isCreatedByOther) {
-                triggerUniversalNotification({
-                  kind: 'task',
-                  title: `📋 مهمة جديدة لك: ${incomingTask.title}`,
-                  body: `المكلف: أنت | موعد التسليم: ${incomingTask.dueDate || 'اليوم'} | الأولوية: ${incomingTask.priority}`,
-                  senderName: incomingTask.createdBy || 'إدارة المهام',
-                  taskId: incomingTask.id,
-                  data: incomingTask
-                });
+                if (isMentioned && isCreatedByOther) {
+                  triggerUniversalNotification({
+                    kind: 'mention',
+                    title: `🔔 منشن لك في مهمة جديدة: ${incomingTask.title}`,
+                    body: `قام ${incomingTask.createdBy || 'عضو الفريق'} بذكرك في مهمة "${incomingTask.title}"`,
+                    senderName: incomingTask.createdBy || 'إدارة المهام',
+                    taskId: incomingTask.id,
+                    data: incomingTask
+                  });
+                } else if (isAssigned && isCreatedByOther) {
+                  triggerUniversalNotification({
+                    kind: 'task',
+                    title: `📋 مهمة جديدة لك: ${incomingTask.title}`,
+                    body: `المكلف: أنت | موعد التسليم: ${incomingTask.dueDate || 'اليوم'} | الأولوية: ${incomingTask.priority}`,
+                    senderName: incomingTask.createdBy || 'إدارة المهام',
+                    taskId: incomingTask.id,
+                    data: incomingTask
+                  });
+                }
               }
-            }
 
-            // Check if incoming comment mentions currentUser
-            if (payload.comment && currentUser) {
-              const incomingComment = payload.comment;
-              const isAuthorOther = incomingComment.authorId !== currentUser.id;
-              const isMentionedInComment = isAuthorOther && (
-                (Array.isArray(incomingComment.mentionedUserIds) && incomingComment.mentionedUserIds.some((id: string) => isTaskAssignedToUser({ assignedToId: id } as any, currentUser))) ||
-                (incomingComment.content && currentUser.name && incomingComment.content.includes(currentUser.name))
-              );
+              // Check if incoming comment mentions activeUser
+              if (payload.comment && activeUser) {
+                const incomingComment = payload.comment;
+                const isAuthorOther = incomingComment.authorId !== activeUser.id;
+                const isMentionedInComment = isAuthorOther && (
+                  (Array.isArray(incomingComment.mentionedUserIds) && incomingComment.mentionedUserIds.some((id: string) => isTaskAssignedToUser({ assignedToId: id } as any, activeUser))) ||
+                  (incomingComment.content && activeUser.name && incomingComment.content.includes(activeUser.name))
+                );
 
               if (isMentionedInComment) {
                 triggerUniversalNotification({
@@ -6458,24 +6565,25 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (payload.type === 'ATTENDANCE_MUTATION' || payload.type === 'FULL_SYNC') {
+            if (payload.deletedId) {
+              setAttendanceRecords(prev => {
+                const next = prev.filter(r => r.id !== payload.deletedId);
+                attendanceRecordsRef.current = next;
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(next));
+                return next;
+              });
+            }
             if (Array.isArray(payload.attendanceRecords)) {
               setAttendanceRecords(prev => {
-                const map = new Map<string, AttendanceRecord>(prev.map(r => [r.id || `${r.memberId}_${r.date}`, r]));
-                payload.attendanceRecords.forEach((r: AttendanceRecord) => {
-                  const key = r.id || `${r.memberId}_${r.date}`;
-                  map.set(key, { ...(map.get(key) || {}), ...r });
-                });
-                const merged = Array.from(map.values());
+                const merged = mergeAttendanceLists(prev, payload.attendanceRecords);
+                attendanceRecordsRef.current = merged;
                 safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
                 return merged;
               });
             } else if (payload.record) {
               setAttendanceRecords(prev => {
-                const r = payload.record;
-                const map = new Map<string, AttendanceRecord>(prev.map(item => [item.id || `${item.memberId}_${item.date}`, item]));
-                const key = r.id || `${r.memberId}_${r.date}`;
-                map.set(key, { ...(map.get(key) || {}), ...r });
-                const merged = Array.from(map.values());
+                const merged = mergeAttendanceLists(prev, [payload.record]);
+                attendanceRecordsRef.current = merged;
                 safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
                 return merged;
               });
@@ -6508,11 +6616,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 return merged;
               });
 
-              // Check if currentUser is involved and not the creator
-              const isCreator = m.creatorId === currentUser?.id || m.createdBy === currentUser?.name;
-              const isHost = m.hostId === currentUser?.id || (m.hostName && currentUser?.name && m.hostName.includes(currentUser.name));
-              const isAttendee = Array.isArray(m.attendees) && m.attendees.includes(currentUser?.id);
-              const isInvited = isHost || isAttendee || isManager;
+              // Check if activeUser is involved and not the creator
+              const isCreator = m.creatorId === activeUser?.id || m.createdBy === activeUser?.name;
+              const isHost = m.hostId === activeUser?.id || (m.hostName && activeUser?.name && m.hostName.includes(activeUser.name));
+              const isAttendee = Array.isArray(m.attendees) && m.attendees.includes(activeUser?.id);
+              const isInvited = isHost || isAttendee || activeIsManager;
 
               if (isInvited && !isCreator) {
                 triggerUniversalNotification({
@@ -6573,11 +6681,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 });
               }
 
-              if (currentUser) {
-                const isCreator = l.createdBy === currentUser.id || l.createdBy === currentUser.name || (l as any).creatorId === currentUser.id;
-                const isAssigned = l.assignedToId === currentUser.id ||
-                  (Array.isArray(l.assignedTeamMemberIds) && l.assignedTeamMemberIds.includes(currentUser.id));
-                const isMentioned = Array.isArray(l.mentionedUserIds) && l.mentionedUserIds.includes(currentUser.id);
+              if (activeUser) {
+                const isCreator = l.createdBy === activeUser.id || l.createdBy === activeUser.name || (l as any).creatorId === activeUser.id;
+                const isAssigned = l.assignedToId === activeUser.id ||
+                  (Array.isArray(l.assignedTeamMemberIds) && l.assignedTeamMemberIds.includes(activeUser.id));
+                const isMentioned = Array.isArray(l.mentionedUserIds) && l.mentionedUserIds.includes(activeUser.id);
 
                 if (!isCreator && (isMentioned || isAssigned)) {
                   triggerUniversalNotification({
@@ -6623,10 +6731,49 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         } catch {}
       };
-    } catch {}
+        es.onerror = () => {
+          if (disposed) return;
+          try {
+            es.close();
+          } catch {}
+          eventSource = null;
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (!disposed) {
+                connectSSE();
+                void flushPendingAttendanceOutbox();
+              }
+            }, 3500);
+          }
+        };
+      } catch {}
+    };
+
+    connectSSE();
+
+    const handleSseWake = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void flushPendingAttendanceOutbox();
+      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+        connectSSE();
+      }
+    };
+
+    window.addEventListener('focus', handleSseWake);
+    window.addEventListener('online', handleSseWake);
+    window.addEventListener('pageshow', handleSseWake);
+    document.addEventListener('visibilitychange', handleSseWake);
 
     return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (eventSource) eventSource.close();
+      window.removeEventListener('focus', handleSseWake);
+      window.removeEventListener('online', handleSseWake);
+      window.removeEventListener('pageshow', handleSseWake);
+      document.removeEventListener('visibilitychange', handleSseWake);
     };
   }, []);
 
@@ -6717,12 +6864,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (Array.isArray(serverData.attendanceRecords) && serverData.attendanceRecords.length > 0) {
             setAttendanceRecords(prev => {
-              const map = new Map<string, AttendanceRecord>(prev.map(r => [r.id || `${r.memberId}_${r.date}`, r]));
-              serverData.attendanceRecords.forEach((r: AttendanceRecord) => {
-                const key = r.id || `${r.memberId}_${r.date}`;
-                map.set(key, { ...(map.get(key) || {}), ...r });
-              });
-              const merged = Array.from(map.values());
+              const merged = mergeAttendanceLists(prev, serverData.attendanceRecords);
+              attendanceRecordsRef.current = merged;
               safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
               return merged;
             });
@@ -6908,18 +7051,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (serverData && Array.isArray(serverData.attendanceRecords) && serverData.attendanceRecords.length > 0) {
             setAttendanceRecords(prev => {
-              const map = new Map<string, AttendanceRecord>(prev.map(r => [r.id || `${r.memberId}_${r.date}`, r]));
-              let hasChange = false;
-              serverData.attendanceRecords.forEach((r: AttendanceRecord) => {
-                const key = r.id || `${r.memberId}_${r.date}`;
-                const current = map.get(key);
-                if (!current || JSON.stringify(current) !== JSON.stringify(r)) {
-                  hasChange = true;
-                  map.set(key, { ...(current || {}), ...r });
-                }
-              });
-              if (hasChange) {
-                const merged = Array.from(map.values());
+              const merged = mergeAttendanceLists(prev, serverData.attendanceRecords);
+              if (JSON.stringify(prev) !== JSON.stringify(merged)) {
+                attendanceRecordsRef.current = merged;
                 safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
                 return merged;
               }
@@ -6992,20 +7126,53 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {}
     };
 
+    // Lightweight attendance outbox flush & fresh check so mobile wake-up syncs immediately
+    const fetchFreshAttendanceOnly = async () => {
+      try {
+        await flushPendingAttendanceOutbox();
+        const res = await fetch('/api/attendance?_t=' + Date.now(), {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && Array.isArray(data.attendanceRecords) && data.attendanceRecords.length > 0) {
+          setAttendanceRecords(prev => {
+            const merged = mergeAttendanceLists(prev, data.attendanceRecords);
+            if (JSON.stringify(prev) !== JSON.stringify(merged)) {
+              attendanceRecordsRef.current = merged;
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}attendance_records`, JSON.stringify(merged));
+              return merged;
+            }
+            return prev;
+          });
+        }
+      } catch {}
+    };
+
+    const runSyncTick = () => {
+      void fetchFreshAttendanceOnly();
+      void fetchFreshTasks();
+    };
+
     // Run immediately on component mount
-    fetchFreshTasks();
+    runSyncTick();
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchFreshTasks();
-    }, 5000);
-    window.addEventListener('focus', fetchFreshTasks);
-    document.addEventListener('visibilitychange', fetchFreshTasks);
+      runSyncTick();
+    }, 4000);
+    window.addEventListener('focus', runSyncTick);
+    window.addEventListener('online', runSyncTick);
+    window.addEventListener('pageshow', runSyncTick);
+    document.addEventListener('visibilitychange', runSyncTick);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', fetchFreshTasks);
-      document.removeEventListener('visibilitychange', fetchFreshTasks);
+      window.removeEventListener('focus', runSyncTick);
+      window.removeEventListener('online', runSyncTick);
+      window.removeEventListener('pageshow', runSyncTick);
+      document.removeEventListener('visibilitychange', runSyncTick);
     };
   }, []);
 
