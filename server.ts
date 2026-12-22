@@ -432,14 +432,14 @@ async function startServer() {
     return cachedStore || {};
   }
 
-  // Safe file writer to both data-store and latest-data (updates cache immediately)
+  // Safe file writer to both data-store and latest-data (updates cache immediately; compact JSON for fast multi-device writes)
   function saveData(data: any): boolean {
     try {
       data.updatedAt = new Date().toISOString();
       if (Array.isArray(data.team)) {
         data.team = sanitizeTeam(data.team);
       }
-      const serialized = JSON.stringify(data, null, 2);
+      const serialized = JSON.stringify(data);
       fs.writeFileSync(DATA_FILE, serialized, 'utf-8');
       fs.writeFileSync(LATEST_FILE, serialized, 'utf-8');
       cachedStore = data;
@@ -525,10 +525,15 @@ async function startServer() {
     }
   });
 
-  // Get tasks, renewals, notifications, and attendance (lightweight endpoint for fast polling across all devices)
-  app.get('/api/tasks', (_req, res) => {
+  // Get tasks, renewals, notifications, and attendance (supports ?since=<updatedAt> to avoid re-downloading MBs on unchanged polls)
+  app.get('/api/tasks', (req, res) => {
     try {
       const data = readCurrentData();
+      const version = data.tasksUpdatedAt || data.updatedAt || '';
+      const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+      if (since && version && since === version) {
+        return res.json({ unchanged: true, updatedAt: data.updatedAt, tasksUpdatedAt: version });
+      }
       return res.json({
         tasks: data.tasks || [],
         deletedTasks: data.deletedTasks || [],
@@ -539,20 +544,27 @@ async function startServer() {
         deletedLeadIds: data.deletedLeadIds || [],
         attendanceRecords: data.attendanceRecords || [],
         meetings: data.meetings || [],
-        updatedAt: data.updatedAt
+        updatedAt: data.updatedAt,
+        tasksUpdatedAt: version
       });
     } catch (err: any) {
       return res.status(500).json({ error: 'Failed to get tasks' });
     }
   });
 
-  // Get Attendance Records specifically (for fast zero-latency polling & refresh across Mobile & PC)
-  app.get('/api/attendance', (_req, res) => {
+  // Get Attendance Records specifically (supports ?since= for zero-overhead polling across Mobile & PC)
+  app.get('/api/attendance', (req, res) => {
     try {
       const data = readCurrentData();
+      const version = data.attendanceUpdatedAt || data.updatedAt || '';
+      const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+      if (since && version && since === version) {
+        return res.json({ unchanged: true, updatedAt: data.updatedAt, attendanceUpdatedAt: version });
+      }
       return res.json({
         attendanceRecords: data.attendanceRecords || [],
-        updatedAt: data.updatedAt
+        updatedAt: data.updatedAt,
+        attendanceUpdatedAt: version
       });
     } catch (err: any) {
       return res.status(500).json({ error: 'Failed to get attendance records' });
@@ -597,6 +609,8 @@ async function startServer() {
       }
 
       current.attendanceRecords = mergeAttendanceLists(existingList, preparedIncoming);
+      current.attendanceUpdatedAt = nowIso;
+      current.tasksUpdatedAt = nowIso;
       saveData(current);
       console.log(`[SWIFTMYND] Attendance synced across devices: ${preparedIncoming.length} record(s)`);
 
@@ -604,6 +618,7 @@ async function startServer() {
         type: 'ATTENDANCE_MUTATION',
         record: preparedIncoming[0],
         attendanceRecords: current.attendanceRecords,
+        attendanceUpdatedAt: current.attendanceUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -611,6 +626,7 @@ async function startServer() {
         success: true,
         record: preparedIncoming[0],
         attendanceRecords: current.attendanceRecords,
+        attendanceUpdatedAt: current.attendanceUpdatedAt,
         updatedAt: current.updatedAt
       });
     } catch (err: any) {
@@ -626,13 +642,17 @@ async function startServer() {
       if (!recordId) return res.status(400).json({ error: 'recordId required' });
 
       const current = readCurrentData();
+      const nowIso = new Date().toISOString();
       current.attendanceRecords = (current.attendanceRecords || []).filter((r: any) => r.id !== recordId);
+      current.attendanceUpdatedAt = nowIso;
+      current.tasksUpdatedAt = nowIso;
       saveData(current);
 
       broadcastLiveSync({
         type: 'ATTENDANCE_MUTATION',
         attendanceRecords: current.attendanceRecords,
         deletedId: recordId,
+        attendanceUpdatedAt: current.attendanceUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1116,15 +1136,17 @@ async function startServer() {
         incomingTask.updatedAt = new Date().toISOString();
       }
 
+      let mergedTask = incomingTask;
       const existingIndex = existingTasks.findIndex(t => t.id === incomingTask.id);
       if (existingIndex >= 0) {
         const existing = sanitizeTaskIntegrity(existingTasks[existingIndex]);
-        const mergedTask = mergeTaskIntegrity(existing, incomingTask);
+        mergedTask = mergeTaskIntegrity(existing, incomingTask);
         existingTasks[existingIndex] = mergedTask;
       } else {
         existingTasks.unshift(incomingTask);
       }
       current.tasks = existingTasks.map(sanitizeTaskIntegrity);
+      current.tasksUpdatedAt = new Date().toISOString();
 
       // Merge notifications if any
       if (Array.isArray(notifications) && notifications.length > 0) {
@@ -1139,22 +1161,23 @@ async function startServer() {
       }
 
       saveData(current);
-      console.log(`[SWIFTMYND] Task synced immediately: "${task.title}" (Assigned: ${task.assignedToId})`);
+      console.log(`[SWIFTMYND] Task synced immediately: "${mergedTask.title}" (Assigned: ${mergedTask.assignedToId})`);
 
-      // Broadcast immediately to all connected devices in 0ms
+      // Broadcast atomically to all connected devices in 0ms (compact single-task payload for instant mobile delivery)
       broadcastLiveSync({
         type: 'TASK_MUTATION',
-        task,
-        tasks: current.tasks,
+        task: mergedTask,
         deletedTasks: current.deletedTasks,
         notifications: current.notifications,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
       return res.json({
         success: true,
-        task,
+        task: mergedTask,
         tasksCount: current.tasks.length,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
     } catch (err: any) {
@@ -1177,17 +1200,19 @@ async function startServer() {
       
       const existingDeleted = (current.deletedTasks || []).filter((t: any) => t.id !== taskId);
       current.deletedTasks = [{ ...target, completedAt: target.completedAt || new Date().toISOString() }, ...existingDeleted];
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Task deleted and broadcasted: "${taskId}"`);
 
       broadcastLiveSync({
         type: 'TASK_MUTATION',
-        tasks: current.tasks,
+        deletedTaskId: taskId,
         deletedTasks: current.deletedTasks,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, taskId, remainingTasks: current.tasks.length });
+      return res.json({ success: true, taskId, remainingTasks: current.tasks.length, tasksUpdatedAt: current.tasksUpdatedAt });
     } catch (err) {
       console.error('Error deleting task:', err);
       return res.status(500).json({ error: 'Failed to delete task' });
@@ -1207,16 +1232,18 @@ async function startServer() {
       current.tasks = tasks.filter((t: any) => t.id !== taskId);
       const existingDeleted = (current.deletedTasks || []).filter((t: any) => t.id !== taskId);
       current.deletedTasks = [{ ...target, completedAt: target.completedAt || new Date().toISOString() }, ...existingDeleted];
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'TASK_MUTATION',
-        tasks: current.tasks,
+        deletedTaskId: taskId,
         deletedTasks: current.deletedTasks,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, taskId });
+      return res.json({ success: true, taskId, tasksUpdatedAt: current.tasksUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to delete task' });
     }
@@ -1239,16 +1266,18 @@ async function startServer() {
       
       const existingDeleted = (current.deletedTasks || []).filter((t: any) => !idSet.has(t.id));
       current.deletedTasks = [...toDelete, ...existingDeleted];
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'TASK_MUTATION',
-        tasks: current.tasks,
+        deletedTaskIds: taskIds,
         deletedTasks: current.deletedTasks,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, deletedCount: taskIds.length });
+      return res.json({ success: true, deletedCount: taskIds.length, tasksUpdatedAt: current.tasksUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to bulk delete tasks' });
     }
@@ -1265,19 +1294,22 @@ async function startServer() {
       const target = deletedList.find((t: any) => t.id === taskId);
 
       if (target) {
+        const restoredTask = { ...target, updatedAt: new Date().toISOString() };
         current.deletedTasks = deletedList.filter((t: any) => t.id !== taskId);
-        current.tasks = [target, ...(current.tasks || []).filter((t: any) => t.id !== taskId)];
+        current.tasks = [restoredTask, ...(current.tasks || []).filter((t: any) => t.id !== taskId)];
+        current.tasksUpdatedAt = new Date().toISOString();
         saveData(current);
 
         broadcastLiveSync({
           type: 'TASK_MUTATION',
-          tasks: current.tasks,
+          task: restoredTask,
           deletedTasks: current.deletedTasks,
+          tasksUpdatedAt: current.tasksUpdatedAt,
           updatedAt: current.updatedAt
         });
       }
 
-      return res.json({ success: true, taskId });
+      return res.json({ success: true, taskId, tasksUpdatedAt: current.tasksUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to restore task' });
     }
@@ -1295,10 +1327,13 @@ async function startServer() {
 
       if (taskIndex >= 0) {
         const target = tasks[taskIndex];
-        const comments = target.comments || [];
-        target.comments = [...comments, comment];
+        const existingComments: any[] = Array.isArray(target.comments) ? target.comments : [];
+        const hasComment = comment.id && existingComments.some((c: any) => c?.id === comment.id);
+        target.comments = hasComment ? existingComments : [...existingComments, comment];
+        target.updatedAt = new Date().toISOString();
         tasks[taskIndex] = target;
         current.tasks = tasks;
+        current.tasksUpdatedAt = target.updatedAt;
 
         if (Array.isArray(notifications) && notifications.length > 0) {
           const notifMap = new Map((current.notifications || []).map((n: any) => [n.id, n]));
@@ -1310,13 +1345,16 @@ async function startServer() {
 
         broadcastLiveSync({
           type: 'TASK_MUTATION',
-          tasks: current.tasks,
+          taskId,
+          comment,
+          task: target,
           notifications: current.notifications,
+          tasksUpdatedAt: current.tasksUpdatedAt,
           updatedAt: current.updatedAt
         });
       }
 
-      return res.json({ success: true, taskId });
+      return res.json({ success: true, taskId, tasksUpdatedAt: current.tasksUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to add comment' });
     }
@@ -1378,11 +1416,90 @@ async function startServer() {
         channels: data.chatChannels || [],
         deletedMessageIds: Array.isArray(data.deletedChatMessageIds) ? data.deletedChatMessageIds : [],
         deletedChannelIds: Array.isArray(data.deletedChatChannelIds) ? data.deletedChatChannelIds : [],
+        chatUpdatedAt: data.chatUpdatedAt || data.updatedAt,
         updatedAt: data.updatedAt
       });
     } catch (err: any) {
       console.error('Error in GET /api/chat:', err);
       return res.status(500).json({ error: 'Failed to read chat data' });
+    }
+  });
+
+  // Bulk non-destructive chat sync & recovery endpoint (restores any messages/channels still held by any device or Firestore)
+  app.post('/api/chat/sync', (req, res) => {
+    try {
+      const { messages: incomingMsgs, channels: incomingChans } = req.body || {};
+      const current = readCurrentData();
+
+      const delMsgSet = new Set<string>(
+        Array.isArray(current.deletedChatMessageIds) ? current.deletedChatMessageIds : []
+      );
+      const delChSet = new Set<string>(
+        Array.isArray(current.deletedChatChannelIds) ? current.deletedChatChannelIds : []
+      );
+
+      const prevMsgs: any[] = Array.isArray(current.chatMessages) ? current.chatMessages : [];
+      const prevChans: any[] = Array.isArray(current.chatChannels) ? current.chatChannels : [];
+      const prevMsgIds = new Set(prevMsgs.map(m => m?.id).filter(Boolean));
+      const prevChIds = new Set(prevChans.map(c => c?.id).filter(Boolean));
+
+      const validIncomingMsgs = Array.isArray(incomingMsgs)
+        ? incomingMsgs.filter(
+            (m: any) =>
+              m &&
+              typeof m.id === 'string' &&
+              !delMsgSet.has(m.id) &&
+              (Boolean(m.text) || (Array.isArray(m.attachments) && m.attachments.length > 0))
+          )
+        : [];
+      const validIncomingChans = Array.isArray(incomingChans)
+        ? incomingChans.filter(
+            (c: any) => c && typeof c.id === 'string' && c.name && !delChSet.has(c.id)
+          )
+        : [];
+
+      const mergedMsgs = mergeChatMessages(prevMsgs, validIncomingMsgs, { deletedIds: delMsgSet });
+      const mergedChans = mergeChatChannels([], prevChans, validIncomingChans, delChSet);
+
+      const newlyAddedMsgs = mergedMsgs.filter(m => m?.id && !prevMsgIds.has(m.id));
+      const newlyAddedChans = mergedChans.filter(c => c?.id && !prevChIds.has(c.id));
+
+      const changed =
+        newlyAddedMsgs.length > 0 ||
+        newlyAddedChans.length > 0 ||
+        JSON.stringify(prevMsgs) !== JSON.stringify(mergedMsgs) ||
+        JSON.stringify(prevChans) !== JSON.stringify(mergedChans);
+
+      if (changed) {
+        current.chatMessages = mergedMsgs;
+        current.chatChannels = mergedChans;
+        current.chatUpdatedAt = new Date().toISOString();
+        saveData(current);
+        console.log(
+          `[SWIFTMYND] Chat bulk sync merged: +${newlyAddedMsgs.length} message(s), +${newlyAddedChans.length} channel(s)`
+        );
+        broadcastLiveSync({
+          type: 'CHAT_SYNC_BATCH',
+          messages: newlyAddedMsgs.length > 0 ? newlyAddedMsgs : mergedMsgs,
+          channels: newlyAddedChans.length > 0 ? newlyAddedChans : mergedChans,
+          chatUpdatedAt: current.chatUpdatedAt,
+          updatedAt: current.updatedAt
+        });
+      }
+
+      return res.json({
+        success: true,
+        addedMessages: newlyAddedMsgs.length,
+        addedChannels: newlyAddedChans.length,
+        messages: mergedMsgs,
+        channels: mergedChans,
+        deletedMessageIds: Array.from(delMsgSet),
+        deletedChannelIds: Array.from(delChSet),
+        chatUpdatedAt: current.chatUpdatedAt || current.updatedAt
+      });
+    } catch (err: any) {
+      console.error('Error in POST /api/chat/sync:', err);
+      return res.status(500).json({ error: 'Failed to sync chat data' });
     }
   });
 
@@ -2085,6 +2202,7 @@ async function startServer() {
         delChatChSet
       );
 
+      const nowVersion = new Date().toISOString();
       const merged = {
         ...currentData,
         ...incoming,
@@ -2107,7 +2225,9 @@ async function startServer() {
         chatMessages: mergedChatMessages,
         chatChannels: mergedChatChannels,
         deletedChatMessageIds: Array.from(delChatMsgSet),
-        deletedChatChannelIds: Array.from(delChatChSet)
+        deletedChatChannelIds: Array.from(delChatChSet),
+        tasksUpdatedAt: nowVersion,
+        attendanceUpdatedAt: nowVersion
       };
 
       saveData(merged);
@@ -2115,6 +2235,7 @@ async function startServer() {
       broadcastLiveSync({
         type: 'FULL_SYNC',
         tasks: mergedTasks,
+        deletedTasks: merged.deletedTasks,
         notifications: mergedNotifications,
         team: mergedTeam,
         clientRenewals: mergedRenewals,
@@ -2125,6 +2246,8 @@ async function startServer() {
         seoTeamMemberIds: mergedSeoTeamIds,
         seoExcelTemplate: mergedSeoTemplate,
         seoDailyEntries: mergedSeoDailyEntries,
+        tasksUpdatedAt: merged.tasksUpdatedAt,
+        attendanceUpdatedAt: merged.attendanceUpdatedAt,
         updatedAt: merged.updatedAt
       });
 

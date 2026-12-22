@@ -13,7 +13,9 @@ import {
   getUnreadCountForMember,
   getLastMessageForTarget,
   mergeChatChannels,
-  mergeChatMessages
+  mergeChatMessages,
+  sortChatMembersByActivity,
+  sortChatChannelsByActivity
 } from './chatSecurity';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 
@@ -588,3 +590,142 @@ test('mergeChatMessages keeps newest editedAt text and isEdited flag while union
   assert.ok(merged[0].readBy?.includes(mockEmployeeB.id));
 });
 
+test('sortChatMembersByActivity orders unread by count then timestamp, read with messages newest-first, empty last', () => {
+  const memberD = {
+    ...mockEmployeeC,
+    id: 'emp-d',
+    name: 'Amira'
+  } as TeamMember;
+  const members: TeamMember[] = [mockEmployeeA, mockEmployeeB, mockEmployeeC, memberD];
+
+  const msgs: ChatMessage[] = [
+    // Employee B has 1 read message (oldest)
+    {
+      id: 's1',
+      senderId: mockEmployeeB.id,
+      recipientId: mockAdmin.id,
+      senderName: mockEmployeeB.name,
+      senderAvatar: '',
+      text: 'old read',
+      timestamp: '2026-12-20T08:00:00.000Z',
+      readBy: [mockEmployeeB.id, mockAdmin.id]
+    },
+    // Employee C has 1 unread message (newest)
+    {
+      id: 's2',
+      senderId: mockEmployeeC.id,
+      recipientId: mockAdmin.id,
+      senderName: mockEmployeeC.name,
+      senderAvatar: '',
+      text: 'one unread',
+      timestamp: '2026-12-22T12:00:00.000Z',
+      readBy: [mockEmployeeC.id]
+    },
+    // Member D has 3 unread messages (slightly older than C, but higher unread count)
+    {
+      id: 's3',
+      senderId: memberD.id,
+      recipientId: mockAdmin.id,
+      senderName: memberD.name,
+      senderAvatar: '',
+      text: 'u1',
+      timestamp: '2026-12-22T10:00:00.000Z',
+      readBy: [memberD.id]
+    },
+    {
+      id: 's4',
+      senderId: memberD.id,
+      recipientId: mockAdmin.id,
+      senderName: memberD.name,
+      senderAvatar: '',
+      text: 'u2',
+      timestamp: '2026-12-22T10:01:00.000Z',
+      readBy: [memberD.id]
+    },
+    {
+      id: 's5',
+      senderId: memberD.id,
+      recipientId: mockAdmin.id,
+      senderName: memberD.name,
+      senderAvatar: '',
+      text: 'u3',
+      timestamp: '2026-12-22T10:02:00.000Z',
+      readBy: [memberD.id]
+    }
+  ];
+
+  const { perTarget } = computeUnreadCounts({
+    messages: msgs,
+    channels: [],
+    currentUser: mockAdmin
+  });
+
+  const sorted = sortChatMembersByActivity({
+    members,
+    messages: msgs,
+    unreadPerTarget: perTarget,
+    currentUserId: mockAdmin.id
+  });
+
+  assert.deepEqual(
+    sorted.map(m => m.id),
+    [memberD.id, mockEmployeeC.id, mockEmployeeB.id, mockEmployeeA.id]
+  );
+  // Original array must not be mutated
+  assert.deepEqual(
+    members.map(m => m.id),
+    [mockEmployeeA.id, mockEmployeeB.id, mockEmployeeC.id, memberD.id]
+  );
+});
+
+test('sortChatMembersByActivity handles legacy alias IDs and preserves order for empty chats', () => {
+  const islam = { ...mockEmployeeA, id: 'user-islam', name: 'Islam' } as TeamMember;
+  const aya = { ...mockEmployeeC, id: 'user-aya', name: 'Aya' } as TeamMember;
+  const yomna = { ...mockEmployeeB, id: 'user-yomna', name: 'Yomna' } as TeamMember;
+  const msgs: ChatMessage[] = [
+    {
+      id: 'alias-1',
+      senderId: 'user-1793025675186', // legacy Islam alias
+      recipientId: mockAdmin.id,
+      senderName: 'Islam',
+      senderAvatar: '',
+      text: 'ping from mobile',
+      timestamp: '2026-12-22T13:00:00.000Z',
+      readBy: ['user-1793025675186']
+    }
+  ];
+  const { perTarget } = computeUnreadCounts({
+    messages: msgs,
+    channels: [],
+    currentUser: mockAdmin
+  });
+  const sorted = sortChatMembersByActivity({
+    members: [aya, yomna, islam],
+    messages: msgs,
+    unreadPerTarget: perTarget,
+    currentUserId: mockAdmin.id
+  });
+  assert.deepEqual(sorted.map(m => m.id), ['user-islam', 'user-aya', 'user-yomna']);
+});
+
+test('sortChatChannelsByActivity moves active and unread groups/channels to top', () => {
+  const chEmpty: ChatChannel = { id: 'empty', name: 'فارغ', description: '', icon: '#', createdAt: '2026-10-01T00:00:00.000Z' };
+  const chReadOld: ChatChannel = { id: 'read-old', name: 'قديم', description: '', icon: '#', createdAt: '2026-10-01T00:00:00.000Z' };
+  const chReadNew: ChatChannel = { id: 'read-new', name: 'جديد', description: '', icon: '#', createdAt: '2026-10-01T00:00:00.000Z' };
+  const chUnread: ChatChannel = { id: 'unread', name: 'غير مقروء', description: '', icon: '#', createdAt: '2026-10-01T00:00:00.000Z' };
+
+  const msgs: ChatMessage[] = [
+    { id: 'c1', channelId: 'read-old', senderId: mockEmployeeA.id, senderName: 'A', senderAvatar: '', text: 'hi', timestamp: '2026-12-21T09:00:00.000Z', readBy: [mockEmployeeA.id, mockAdmin.id] },
+    { id: 'c2', channelId: 'read-new', senderId: mockEmployeeA.id, senderName: 'A', senderAvatar: '', text: 'hi2', timestamp: '2026-12-22T09:00:00.000Z', readBy: [mockEmployeeA.id, mockAdmin.id] },
+    { id: 'c3', channelId: 'unread', senderId: mockEmployeeB.id, senderName: 'B', senderAvatar: '', text: 'new!', timestamp: '2026-12-22T08:00:00.000Z', readBy: [mockEmployeeB.id] }
+  ];
+  const channels = [chEmpty, chReadOld, chReadNew, chUnread];
+  const { perTarget } = computeUnreadCounts({ messages: msgs, channels, currentUser: mockAdmin });
+  const sorted = sortChatChannelsByActivity({
+    channels,
+    messages: msgs,
+    unreadPerTarget: perTarget,
+    currentUserId: mockAdmin.id
+  });
+  assert.deepEqual(sorted.map(c => c.id), ['unread', 'read-new', 'read-old', 'empty']);
+});

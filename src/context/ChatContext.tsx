@@ -415,6 +415,47 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       persistOutbox();
     };
 
+    const backfillMissingToServer = async (
+      candidateMessages: ChatMessage[],
+      candidateChannels: ChatChannel[],
+      serverMsgIds: Set<string>,
+      serverChIds: Set<string>
+    ) => {
+      const missingMessages = candidateMessages.filter(
+        m => m?.id && !isDemoMessage(m.id) && !deletedMessageIdsRef.current.has(m.id) && !serverMsgIds.has(m.id)
+      );
+      const defaultChannelIds = new Set(INITIAL_CHAT_CHANNELS.map(c => c.id));
+      const missingChannels = candidateChannels.filter(
+        c => c?.id && !defaultChannelIds.has(c.id) && !deletedChannelIdsRef.current.has(c.id) && !serverChIds.has(c.id)
+      );
+      if (missingMessages.length === 0 && missingChannels.length === 0) return;
+
+      try {
+        const res = await fetch('/api/chat/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: missingMessages,
+            channels: missingChannels
+          })
+        });
+        if (!res.ok || disposed) return;
+        const synced = await res.json();
+        if (disposed) return;
+        if (Array.isArray(synced.channels)) {
+          setChannels(prev => mergeSafeChannels(prev, synced.channels));
+        }
+        if (Array.isArray(synced.messages)) {
+          setMessages(prev => mergeSafeMessages(prev, synced.messages));
+        }
+      } catch (err) {
+        console.warn('[Chat] Backfill sync notice:', err);
+      }
+    };
+
+    const serverKnownMsgIdsRef = { current: new Set<string>() };
+    const serverKnownChIdsRef = { current: new Set<string>() };
+
     const fetchServerChat = async (isInitial = false) => {
       try {
         const res = await fetch('/api/chat?_t=' + Date.now(), {
@@ -436,22 +477,34 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
 
-        if (Array.isArray(data.channels)) {
-          setChannels(prev => mergeSafeChannels(prev, data.channels));
+        const serverMessages: ChatMessage[] = Array.isArray(data.messages) ? data.messages : [];
+        const serverChannels: ChatChannel[] = Array.isArray(data.channels) ? data.channels : [];
+        const sMsgIds = new Set(serverMessages.map(m => m?.id).filter(Boolean));
+        const sChIds = new Set(serverChannels.map(c => c?.id).filter(Boolean));
+        serverKnownMsgIdsRef.current = sMsgIds;
+        serverKnownChIdsRef.current = sChIds;
+
+        if (serverChannels.length > 0) {
+          setChannels(prev => mergeSafeChannels(prev, serverChannels));
         }
-        if (Array.isArray(data.messages)) {
+        if (serverMessages.length > 0) {
           if (isInitial) {
-            data.messages.forEach((m: any) => {
+            serverMessages.forEach((m: any) => {
               if (m?.id) notifiedIdsRef.current.add(m.id);
             });
           } else {
-            data.messages.forEach((m: any) => {
+            serverMessages.forEach((m: any) => {
               if (m?.id && !deletedMessageIdsRef.current.has(m.id)) {
                 maybeNotifyIncoming(m);
               }
             });
           }
-          setMessages(prev => mergeSafeMessages(prev, data.messages));
+          setMessages(prev => mergeSafeMessages(prev, serverMessages));
+        }
+
+        // Automatically recover any real local messages/channels missing from server (e.g. saved during restart/quota limit)
+        if (isInitial) {
+          void backfillMissingToServer(messagesRef.current, channelsRef.current, sMsgIds, sChIds);
         }
       } catch (err) {
         console.warn('[Chat] Server fetch notice:', err);
@@ -490,8 +543,27 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const incoming: ChatMessage = payload.message;
               if (isDemoMessage(incoming.id)) return;
               deletedMessageIdsRef.current.delete(incoming.id);
+              serverKnownMsgIdsRef.current.add(incoming.id);
               setMessages(prev => mergeSafeMessages(prev, [incoming]));
               maybeNotifyIncoming(incoming);
+            } else if (payload.type === 'CHAT_SYNC_BATCH') {
+              if (Array.isArray(payload.channels) && payload.channels.length > 0) {
+                payload.channels.forEach((c: ChatChannel) => {
+                  if (c?.id) {
+                    deletedChannelIdsRef.current.delete(c.id);
+                    serverKnownChIdsRef.current.add(c.id);
+                  }
+                });
+                setChannels(prev => mergeSafeChannels(prev, payload.channels));
+              }
+              if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+                const validBatch = payload.messages.filter((m: ChatMessage) => m?.id && !isDemoMessage(m.id));
+                validBatch.forEach((m: ChatMessage) => {
+                  deletedMessageIdsRef.current.delete(m.id);
+                  serverKnownMsgIdsRef.current.add(m.id);
+                });
+                setMessages(prev => mergeSafeMessages(prev, validBatch));
+              }
             } else if (payload.type === 'CHAT_CHANNEL_MUTATION') {
               if (payload.action === 'delete' && payload.channelId) {
                 deletedChannelIdsRef.current.add(payload.channelId);
@@ -622,10 +694,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void fetchServerChat(false);
     }, 3000);
 
-    // Firestore real-time listeners (first snapshot primes notifiedIdsRef to avoid old-message notification spam)
+    // Firestore real-time listeners (first snapshot primes notifiedIdsRef and backfills any messages missing on server)
     const unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
       if (disposed || !Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
-      const valid = remoteMessages.filter(m => m?.id && !deletedMessageIdsRef.current.has(m.id));
+      const valid = remoteMessages.filter(m => m?.id && !isDemoMessage(m.id) && !deletedMessageIdsRef.current.has(m.id));
       if (!hasReceivedFirestoreMessagesRef.current) {
         hasReceivedFirestoreMessagesRef.current = true;
         valid.forEach(m => notifiedIdsRef.current.add(m.id));
@@ -633,11 +705,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         valid.forEach(m => maybeNotifyIncoming(m));
       }
       setMessages(prev => mergeSafeMessages(prev, valid));
+      void backfillMissingToServer(valid, [], serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
     });
 
     const unsubscribeChannels = onChatChannelsSnapshot(remoteChannels => {
       if (disposed || !Array.isArray(remoteChannels) || remoteChannels.length === 0) return;
       setChannels(prev => mergeSafeChannels(prev, remoteChannels));
+      void backfillMissingToServer([], remoteChannels, serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
     });
 
     return () => {

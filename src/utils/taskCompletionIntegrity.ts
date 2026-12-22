@@ -116,8 +116,42 @@ export function mergeTaskIntegrity(existing: Task, incoming: Partial<Task>): Tas
   const isIncomingCompleted = incoming.status === 'completed' || Boolean(incoming.completedAt);
   const isExplicitRevert = Boolean(incoming.explicitStatusRevert);
 
-  // Deep clone to avoid mutating input references
-  const merged: Task = { ...existing, ...incoming };
+  const getTaskUpdatedMs = (taskObj?: Partial<Task>): number => {
+    if (!taskObj?.updatedAt) return 0;
+    const ms = new Date(taskObj.updatedAt).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  const unionById = <T extends { id?: string }>(first?: T[], second?: T[]): T[] | undefined => {
+    if (!Array.isArray(first) && !Array.isArray(second)) return undefined;
+    const map = new Map<string, T>();
+    (first || []).forEach(item => {
+      if (item?.id) map.set(item.id, item);
+    });
+    (second || []).forEach(item => {
+      if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item } as T);
+    });
+    return Array.from(map.values());
+  };
+
+  const existingMs = getTaskUpdatedMs(existing);
+  const incomingMs = getTaskUpdatedMs(incoming);
+  const incomingIsNewerOrEqual = incomingMs >= existingMs;
+
+  // Deep clone preferring newer updatedAt when both sides carry timestamps
+  const merged: Task = incomingIsNewerOrEqual
+    ? { ...existing, ...incoming }
+    : { ...incoming, ...existing };
+
+  // Preserve union of timeLogs and comments so simultaneous edits from mobile & PC never drop entries
+  const mergedLogs = unionById(existing.timeLogs, incoming.timeLogs);
+  if (mergedLogs) {
+    merged.timeLogs = mergedLogs;
+  }
+  const mergedComments = unionById(existing.comments, incoming.comments);
+  if (mergedComments) {
+    merged.comments = mergedComments;
+  }
 
   // 1. If incoming or existing is completed, and NOT explicitly reverted:
   if ((isIncomingCompleted || isExistingCompleted) && !isExplicitRevert) {
@@ -132,19 +166,11 @@ export function mergeTaskIntegrity(existing: Task, incoming: Partial<Task>): Tas
     delete merged.timerLastResumedAt;
     merged.timerAccumulatedMs = 0;
 
-    // Preserve time logs union if incoming had new logs
-    if (Array.isArray(incoming.timeLogs) && Array.isArray(existing.timeLogs)) {
-      const logMap = new Map<string, TimeLogEntry>();
-      existing.timeLogs.forEach(l => logMap.set(l.id, l));
-      incoming.timeLogs.forEach(l => logMap.set(l.id, l));
-      merged.timeLogs = Array.from(logMap.values());
-    }
-
     return sanitizeTaskIntegrity(merged);
   }
 
-  // 2. If user explicitly clicked to un-check / revert completion
-  if (isExplicitRevert) {
+  // 2. If user explicitly clicked to un-check / revert completion (respecting timestamp ordering)
+  if (isExplicitRevert && (!isExistingCompleted || incomingMs === 0 || incomingMs >= existingMs)) {
     merged.status = (incoming.status && incoming.status !== 'completed' ? incoming.status : 'todo') as TaskStatus;
     delete merged.completedAt;
     merged.explicitStatusRevert = true;
@@ -156,7 +182,7 @@ export function mergeTaskIntegrity(existing: Task, incoming: Partial<Task>): Tas
     return sanitizeTaskIntegrity(merged);
   }
 
-  // 3. Normal active task merge
+  // 3. Normal active task merge (preserve newer timer/status/details)
   return sanitizeTaskIntegrity(merged);
 }
 

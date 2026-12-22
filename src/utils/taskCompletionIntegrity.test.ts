@@ -178,3 +178,66 @@ test('Task Completion Integrity - mergeTasksListIntegrity protects entire list',
   assert.equal(result[0].status, 'completed');
   assert.equal(result[0].isTimerRunning, false);
 });
+
+test('Task Completion Integrity - stale remote update never overwrites newer active task edits and unions comments/logs', () => {
+  const newerLocal: Task = {
+    id: 't-active-1',
+    title: 'عنوان محدث من الموبايل',
+    description: 'وصف',
+    dueDate: '2026-12-25',
+    assignedToId: 'user-islam',
+    priority: 'urgent',
+    status: 'in_progress',
+    isTimerRunning: true,
+    timerStartedAt: 1798000000000,
+    updatedAt: '2026-12-22T15:00:00.000Z',
+    category: 'تسويق',
+    subtasks: [],
+    comments: [
+      { id: 'c-mobile', taskId: 't-active-1', authorId: 'user-islam', authorName: 'Islam', authorAvatar: '', content: 'من الموبايل', mentionedUserIds: [], createdAt: 'الآن' }
+    ],
+    timeLogs: [
+      { id: 'l-1', memberId: 'user-islam', memberName: 'Islam', startDate: '2026-12-22', startTime: '10:00', endDate: '2026-12-22', endTime: '11:00', durationMinutes: 60, note: '', createdAt: '2026-12-22' }
+    ],
+    createdAt: '2026-12-20'
+  };
+
+  const staleRemote: Task = {
+    id: 't-active-1',
+    title: 'عنوان قديم من الكمبيوتر',
+    description: 'وصف',
+    dueDate: '2026-12-25',
+    assignedToId: 'user-islam',
+    priority: 'low',
+    status: 'todo',
+    isTimerRunning: false,
+    updatedAt: '2026-12-22T12:00:00.000Z',
+    category: 'تسويق',
+    subtasks: [],
+    comments: [
+      { id: 'c-pc', taskId: 't-active-1', authorId: 'user-1', authorName: 'هدير', authorAvatar: '', content: 'من الكمبيوتر', mentionedUserIds: [], createdAt: 'أمس' }
+    ],
+    timeLogs: [
+      { id: 'l-2', memberId: 'user-1', memberName: 'هدير', startDate: '2026-12-21', startTime: '09:00', endDate: '2026-12-21', endTime: '09:30', durationMinutes: 30, note: '', createdAt: '2026-12-21' }
+    ],
+    createdAt: '2026-12-20'
+  };
+
+  const merged = mergeTaskIntegrity(newerLocal, staleRemote);
+  assert.equal(merged.title, 'عنوان محدث من الموبايل');
+  assert.equal(merged.priority, 'urgent');
+  assert.equal(merged.status, 'in_progress');
+  assert.equal(merged.isTimerRunning, true);
+  assert.equal(merged.comments?.length, 2);
+  assert.equal(merged.timeLogs?.length, 2);
+});
+
+test('Task Completion Integrity - deletedTaskIds drops deleted tasks from both local and incoming lists', () => {
+  const local: Task[] = [
+    { id: 'keep', title: 'keep', description: '', dueDate: '2026-12-22', assignedToId: 'user-1', priority: 'low', status: 'todo', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-22' },
+    { id: 'gone', title: 'gone', description: '', dueDate: '2026-12-22', assignedToId: 'user-1', priority: 'low', status: 'todo', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-22' }
+  ];
+  const merged = mergeTasksListIntegrity(local, [], new Set(['gone']));
+  assert.deepEqual(merged.map(t => t.id), ['keep']);
+});
+

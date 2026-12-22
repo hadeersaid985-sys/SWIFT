@@ -669,3 +669,114 @@ export function mergeChatMessages(
   );
 }
 
+export interface ChatActivitySortKey {
+  unread: number;
+  hasMessages: boolean;
+  lastTimestampMs: number;
+  originalIndex: number;
+}
+
+/**
+ * Comparator for WhatsApp-style chat list ordering:
+ * 1. Conversations with unread messages always come first.
+ * 2. Among unread conversations, higher unread count comes first (ties break by newest message timestamp).
+ * 3. Among read conversations, those that have messages come before empty conversations, sorted newest-first.
+ * 4. Ties preserve original order (stable).
+ */
+export function compareChatActivity(a: ChatActivitySortKey, b: ChatActivitySortKey): number {
+  const aHasUnread = a.unread > 0;
+  const bHasUnread = b.unread > 0;
+  if (aHasUnread !== bHasUnread) return aHasUnread ? -1 : 1;
+
+  if (aHasUnread && bHasUnread) {
+    if (b.unread !== a.unread) return b.unread - a.unread;
+    if (b.lastTimestampMs !== a.lastTimestampMs) return b.lastTimestampMs - a.lastTimestampMs;
+    return a.originalIndex - b.originalIndex;
+  }
+
+  if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
+  if (a.hasMessages && b.hasMessages && b.lastTimestampMs !== a.lastTimestampMs) {
+    return b.lastTimestampMs - a.lastTimestampMs;
+  }
+  return a.originalIndex - b.originalIndex;
+}
+
+function getMessageTimestampMs(msg: ChatMessage | null): number {
+  if (!msg?.timestamp) return 0;
+  const ts = new Date(msg.timestamp).getTime();
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/**
+ * Returns a new array of team members sorted by unread count, message presence, and latest message timestamp.
+ */
+export function sortChatMembersByActivity({
+  members,
+  messages,
+  unreadPerTarget,
+  currentUserId
+}: {
+  members: TeamMember[];
+  messages: ChatMessage[];
+  unreadPerTarget: Record<string, number>;
+  currentUserId?: string | null;
+}): TeamMember[] {
+  if (!currentUserId || members.length <= 1) return [...members];
+  return members
+    .map((member, originalIndex) => {
+      const lastMsg = getLastMessageForTarget({
+        messages,
+        targetId: member.id,
+        type: 'dm',
+        currentUserId
+      });
+      return {
+        member,
+        key: {
+          unread: getUnreadCountForMember(unreadPerTarget, member.id),
+          hasMessages: Boolean(lastMsg),
+          lastTimestampMs: getMessageTimestampMs(lastMsg),
+          originalIndex
+        }
+      };
+    })
+    .sort((a, b) => compareChatActivity(a.key, b.key))
+    .map(entry => entry.member);
+}
+
+/**
+ * Returns a new array of chat channels/groups sorted by unread count, message presence, and latest message timestamp.
+ */
+export function sortChatChannelsByActivity({
+  channels,
+  messages,
+  unreadPerTarget,
+  currentUserId
+}: {
+  channels: ChatChannel[];
+  messages: ChatMessage[];
+  unreadPerTarget: Record<string, number>;
+  currentUserId?: string | null;
+}): ChatChannel[] {
+  if (!currentUserId || channels.length <= 1) return [...channels];
+  return channels
+    .map((channel, originalIndex) => {
+      const lastMsg = getLastMessageForTarget({
+        messages,
+        targetId: channel.id,
+        type: 'channel',
+        currentUserId
+      });
+      return {
+        channel,
+        key: {
+          unread: unreadPerTarget[channel.id] || 0,
+          hasMessages: Boolean(lastMsg),
+          lastTimestampMs: getMessageTimestampMs(lastMsg),
+          originalIndex
+        }
+      };
+    })
+    .sort((a, b) => compareChatActivity(a.key, b.key))
+    .map(entry => entry.channel);
+}

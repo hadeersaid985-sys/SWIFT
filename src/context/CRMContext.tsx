@@ -1325,6 +1325,143 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
 
+  // Live refs & persistent outbox for instant zero-loss cross-device task sync (Mobile <-> PC)
+  const tasksRef = useRef<Task[]>(tasks);
+  tasksRef.current = tasks;
+  const deletedTasksRef = useRef<Task[]>(deletedTasks);
+  deletedTasksRef.current = deletedTasks;
+  const lastTasksUpdatedAtRef = useRef<string>('');
+  const lastAttendanceUpdatedAtRef = useRef<string>('');
+  const TASKS_OUTBOX_KEY = `${LOCAL_STORAGE_PREFIX}tasks_outbox_v1`;
+
+  type TaskOutboxEntry =
+    | { kind: 'upsert'; id: string; task: Task; notifications?: AppNotification[]; activity?: any; queuedAt: number }
+    | { kind: 'delete'; id: string; task?: Task; queuedAt: number }
+    | { kind: 'delete_bulk'; id: string; taskIds: string[]; queuedAt: number }
+    | { kind: 'restore'; id: string; taskId: string; queuedAt: number }
+    | { kind: 'comment'; id: string; taskId: string; comment: TaskComment; notifications?: AppNotification[]; queuedAt: number };
+
+  const readTasksOutbox = (): TaskOutboxEntry[] => {
+    try {
+      const raw = safeStorage.getItem(TASKS_OUTBOX_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeTasksOutbox = (items: TaskOutboxEntry[]) => {
+    try {
+      if (items.length === 0) safeStorage.removeItem(TASKS_OUTBOX_KEY);
+      else safeStorage.setItem(TASKS_OUTBOX_KEY, JSON.stringify(items.slice(-100)));
+    } catch {}
+  };
+
+  const enqueueTaskOutbox = (entry: TaskOutboxEntry) => {
+    const existing = readTasksOutbox().filter(x => !(x.kind === entry.kind && x.id === entry.id));
+    existing.push(entry);
+    writeTasksOutbox(existing);
+  };
+
+  const removeTaskOutbox = (kind: TaskOutboxEntry['kind'], id: string) => {
+    const next = readTasksOutbox().filter(x => !(x.kind === kind && x.id === id));
+    writeTasksOutbox(next);
+  };
+
+  const flushPendingTasksOutbox = async () => {
+    const queue = readTasksOutbox();
+    if (queue.length === 0) return;
+    const remaining: TaskOutboxEntry[] = [];
+    for (const item of queue) {
+      try {
+        let res: Response | null = null;
+        if (item.kind === 'upsert') {
+          res = await fetch('/api/tasks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              task: item.task,
+              notifications: item.notifications,
+              activity: item.activity
+            })
+          });
+        } else if (item.kind === 'delete') {
+          res = await fetch('/api/tasks/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ taskId: item.id, task: item.task })
+          });
+        } else if (item.kind === 'delete_bulk') {
+          res = await fetch('/api/tasks/delete-bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ taskIds: item.taskIds })
+          });
+        } else if (item.kind === 'restore') {
+          res = await fetch('/api/tasks/restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ taskId: item.taskId })
+          });
+        } else if (item.kind === 'comment') {
+          res = await fetch('/api/tasks/comment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              taskId: item.taskId,
+              comment: item.comment,
+              notifications: item.notifications
+            })
+          });
+        }
+        if (res && res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+        } else {
+          remaining.push(item);
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+    writeTasksOutbox(remaining);
+  };
+
+  const pushTaskMutation = (task: Task, extra?: { notifications?: AppNotification[]; activity?: any }) => {
+    const stamped: Task = { ...task, updatedAt: task.updatedAt || new Date().toISOString() };
+    enqueueTaskOutbox({
+      kind: 'upsert',
+      id: stamped.id,
+      task: stamped,
+      notifications: extra?.notifications,
+      activity: extra?.activity,
+      queuedAt: Date.now()
+    });
+    saveTaskToFirestore(stamped);
+    try {
+      fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task: stamped,
+          notifications: extra?.notifications,
+          activity: extra?.activity
+        }),
+        keepalive: true
+      })
+        .then(async res => {
+          if (res.ok) {
+            removeTaskOutbox('upsert', stamped.id);
+            const data = await res.json().catch(() => null);
+            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+          }
+        })
+        .catch(err => console.warn('[SWIFTMYND] Task sync queued for retry:', err));
+    } catch {}
+  };
+
   const [team, setTeam] = useState<TeamMember[]>(() => {
     try {
       const deletedIds = new Set<string>();
@@ -4361,7 +4498,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: newTaskId,
       mentionedUserIds: finalMentionedUserIds,
       comments: initialComments,
-      createdAt: new Date().toISOString().split('T')[0]
+      createdAt: new Date().toISOString().split('T')[0],
+      updatedAt: new Date().toISOString()
     };
 
     lastLocalMutationTimeRef.current = Date.now();
@@ -4433,28 +4571,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotifications(prev => [...newNotifications, ...prev]);
     }
 
-    // Instant Firebase Firestore Synchronization (Global zero-lag sync across all team members)
-    saveTaskToFirestore(newTask);
-
-    // Instant Multi-Device Server Sync (Backup channel)
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task: newTask,
-          notifications: newNotifications,
-          activity: {
-            id: 'act-' + Date.now(),
-            type: 'task',
-            title: 'تم إنشاء مهمة جديدة وتحديد موعد التسليم',
-            description: newTask.title,
-            timestamp: 'الآن',
-            user: currentUser.name
-          }
-        })
-      }).catch(err => console.warn('[SWIFTMYND] Instant task sync notice:', err));
-    } catch (e) {}
+    // Instant dual-engine sync (Firestore + Server SSE + Persistent Mobile Outbox)
+    pushTaskMutation(newTask, {
+      notifications: newNotifications,
+      activity: {
+        id: 'act-' + Date.now(),
+        type: 'task',
+        title: 'تم إنشاء مهمة جديدة وتحديد موعد التسليم',
+        description: newTask.title,
+        timestamp: 'الآن',
+        user: currentUser.name
+      }
+    });
   };
 
   const updateTask = (id: string, updates: Partial<Task>) => {
@@ -4466,7 +4594,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const existing = tasks.find(t => t.id === id);
+    const existing = tasksRef.current.find(t => t.id === id) || tasks.find(t => t.id === id);
     const updatedTaskObj = existing
       ? mergeTaskIntegrity(existing, finalUpdates)
       : sanitizeTaskIntegrity({ id, ...finalUpdates } as Task);
@@ -4487,32 +4615,32 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updatedTaskObj.updatedAt = new Date().toISOString();
 
     lastLocalMutationTimeRef.current = Date.now();
-    setTasks(prev =>
-      prev.map(task => (task.id === id ? { ...task, ...updatedTaskObj } : task))
-    );
+    setTasks(prev => {
+      const next = prev.map(task => (task.id === id ? { ...task, ...updatedTaskObj } : task));
+      tasksRef.current = next;
+      return next;
+    });
 
-    // Instant Firebase Firestore Synchronization
-    saveTaskToFirestore(updatedTaskObj);
-
-    // Instant multi-device sync with keepalive to guarantee delivery even if tab is closed immediately
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updatedTaskObj }),
-        keepalive: true
-      }).catch(err => console.warn('[SWIFTMYND] Update task sync notice:', err));
-    } catch (e) {}
+    // Instant dual-engine sync (Firestore + Server SSE + Persistent Mobile Outbox)
+    pushTaskMutation(updatedTaskObj);
   };
 
   const deleteTask = (id: string) => {
-    const t = tasks.find(x => x.id === id);
+    const t = tasksRef.current.find(x => x.id === id) || tasks.find(x => x.id === id);
     const targetTask: Task = t || ({ id, title: 'مهمة محذوفة' } as Task);
     const withCompleted = { ...targetTask, completedAt: targetTask.completedAt || new Date().toISOString() };
 
     lastLocalMutationTimeRef.current = Date.now();
-    setDeletedTasks(prev => [withCompleted, ...prev.filter(x => x.id !== id)]);
-    setTasks(prev => prev.filter(task => task.id !== id));
+    setDeletedTasks(prev => {
+      const next = [withCompleted, ...prev.filter(x => x.id !== id)];
+      deletedTasksRef.current = next;
+      return next;
+    });
+    setTasks(prev => {
+      const next = prev.filter(task => task.id !== id);
+      tasksRef.current = next;
+      return next;
+    });
     if (t) {
       logActivity('task', 'تم نقل المهمة لسلة المهملات', t.title);
     }
@@ -4520,76 +4648,143 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Instant Firebase Firestore Deletion & Move to Trash
     deleteTaskFromFirestore(id, withCompleted);
 
-    // Instant server sync & broadcast across all devices
+    // Persistent outbox + instant server sync & broadcast across all devices
+    enqueueTaskOutbox({ kind: 'delete', id, task: withCompleted, queuedAt: Date.now() });
     try {
       fetch('/api/tasks/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ taskId: id, task: withCompleted })
-      }).catch(err => console.warn('[SWIFTMYND] Delete task sync notice:', err));
+        body: JSON.stringify({ taskId: id, task: withCompleted }),
+        keepalive: true
+      })
+        .then(async res => {
+          if (res.ok) {
+            removeTaskOutbox('delete', id);
+            const data = await res.json().catch(() => null);
+            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+          }
+        })
+        .catch(err => console.warn('[SWIFTMYND] Delete task sync queued for retry:', err));
     } catch (e) {}
   };
 
   const deleteTasks = (ids: string[]) => {
-    const toDelete = tasks.filter(t => ids.includes(t.id));
+    const source = tasksRef.current.length > 0 ? tasksRef.current : tasks;
+    const toDelete = source.filter(t => ids.includes(t.id));
     if (toDelete.length > 0) {
       lastLocalMutationTimeRef.current = Date.now();
-      setDeletedTasks(prev => [...toDelete, ...prev.filter(x => !ids.includes(x.id))]);
-      setTasks(prev => prev.filter(task => !ids.includes(task.id)));
+      setDeletedTasks(prev => {
+        const next = [...toDelete, ...prev.filter(x => !ids.includes(x.id))];
+        deletedTasksRef.current = next;
+        return next;
+      });
+      setTasks(prev => {
+        const next = prev.filter(task => !ids.includes(task.id));
+        tasksRef.current = next;
+        return next;
+      });
       logActivity('task', 'نقل مهام لسلة المهملات', `تم نقل ${ids.length} مهمة لسلة المهملات`);
 
       // Instant Firebase Firestore Bulk Deletion
-      bulkDeleteTasksFromFirestore(ids, tasks);
+      bulkDeleteTasksFromFirestore(ids, source);
 
+      const bulkKey = ids.slice().sort().join(',');
+      enqueueTaskOutbox({ kind: 'delete_bulk', id: bulkKey, taskIds: ids, queuedAt: Date.now() });
       try {
         fetch('/api/tasks/delete-bulk', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskIds: ids })
-        }).catch(() => {});
+        })
+          .then(async res => {
+            if (res.ok) {
+              removeTaskOutbox('delete_bulk', bulkKey);
+              const data = await res.json().catch(() => null);
+              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+            }
+          })
+          .catch(() => {});
       } catch (e) {}
     }
   };
 
   const clearCompletedTasks = () => {
-    const completedList = tasks.filter(t => t.status === 'completed');
+    const source = tasksRef.current.length > 0 ? tasksRef.current : tasks;
+    const completedList = source.filter(t => t.status === 'completed');
     if (completedList.length > 0) {
       lastLocalMutationTimeRef.current = Date.now();
       const completedIds = completedList.map(t => t.id);
-      setDeletedTasks(prev => [...completedList, ...prev.filter(x => !completedIds.includes(x.id))]);
-      setTasks(prev => prev.filter(task => task.status !== 'completed'));
+      setDeletedTasks(prev => {
+        const next = [...completedList, ...prev.filter(x => !completedIds.includes(x.id))];
+        deletedTasksRef.current = next;
+        return next;
+      });
+      setTasks(prev => {
+        const next = prev.filter(task => task.status !== 'completed');
+        tasksRef.current = next;
+        return next;
+      });
       logActivity('task', 'تفريغ ونقل المهام المكتملة لسلة المهملات', `تم نقل ${completedList.length} مهمة مكتملة لسلة المهملات`);
 
       // Instant Firebase Firestore Bulk Deletion
-      bulkDeleteTasksFromFirestore(completedIds, tasks);
+      bulkDeleteTasksFromFirestore(completedIds, source);
 
+      const bulkKey = completedIds.slice().sort().join(',');
+      enqueueTaskOutbox({ kind: 'delete_bulk', id: bulkKey, taskIds: completedIds, queuedAt: Date.now() });
       try {
         fetch('/api/tasks/delete-bulk', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskIds: completedIds })
-        }).catch(() => {});
+        })
+          .then(async res => {
+            if (res.ok) {
+              removeTaskOutbox('delete_bulk', bulkKey);
+              const data = await res.json().catch(() => null);
+              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+            }
+          })
+          .catch(() => {});
       } catch (e) {}
     }
   };
 
   const restoreTaskFromTrash = (taskId: string) => {
-    const t = deletedTasks.find(x => x.id === taskId);
+    const sourceDeleted = deletedTasksRef.current.length > 0 ? deletedTasksRef.current : deletedTasks;
+    const t = sourceDeleted.find(x => x.id === taskId);
     if (t) {
+      const restored: Task = { ...t, updatedAt: new Date().toISOString() };
       lastLocalMutationTimeRef.current = Date.now();
-      setTasks(prev => [t, ...prev.filter(x => x.id !== taskId)]);
-      setDeletedTasks(prev => prev.filter(x => x.id !== taskId));
+      setTasks(prev => {
+        const next = [restored, ...prev.filter(x => x.id !== taskId)];
+        tasksRef.current = next;
+        return next;
+      });
+      setDeletedTasks(prev => {
+        const next = prev.filter(x => x.id !== taskId);
+        deletedTasksRef.current = next;
+        return next;
+      });
       logActivity('task', 'استعادة مهمة من سلة المهملات', t.title);
 
       // Instant Firebase Firestore Restore
-      restoreTaskInFirestore(taskId, t);
+      restoreTaskInFirestore(taskId, restored);
 
+      enqueueTaskOutbox({ kind: 'restore', id: taskId, taskId, queuedAt: Date.now() });
       try {
         fetch('/api/tasks/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskId })
-        }).catch(() => {});
+        })
+          .then(async res => {
+            if (res.ok) {
+              removeTaskOutbox('restore', taskId);
+              const data = await res.json().catch(() => null);
+              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+            }
+          })
+          .catch(() => {});
       } catch (e) {}
     }
   };
@@ -4606,7 +4801,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleSubTask = (taskId: string, subtaskId: string) => {
-    const target = tasks.find(t => t.id === taskId);
+    const target = tasksRef.current.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
     if (!target) return;
 
     const updatedSubtasks = (target.subtasks || []).map(st =>
@@ -4617,21 +4812,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...target,
       subtasks: updatedSubtasks,
       status: allCompleted ? 'completed' : target.status,
-      completedAt: allCompleted ? new Date().toISOString().split('T')[0] : target.completedAt
+      completedAt: allCompleted ? new Date().toISOString().split('T')[0] : target.completedAt,
+      updatedAt: new Date().toISOString()
     };
 
-    setTasks(prev => prev.map(task => (task.id === taskId ? updated : task)));
+    lastLocalMutationTimeRef.current = Date.now();
+    setTasks(prev => {
+      const next = prev.map(task => (task.id === taskId ? updated : task));
+      tasksRef.current = next;
+      return next;
+    });
 
-    // Instant Firebase Firestore Sync
-    saveTaskToFirestore(updated);
-
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updated })
-      }).catch(() => {});
-    } catch (e) {}
+    pushTaskMutation(updated);
   };
 
   const changeTaskStatus = (taskId: string, status: TaskStatus) => {
@@ -4723,18 +4915,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
+      tasksRef.current = next;
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
       return next;
     });
 
-    saveTaskToFirestore(updated);
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updated })
-      }).catch(() => {});
-    } catch (e) {}
+    pushTaskMutation(updated);
 
     logActivity(
       'task',
@@ -4773,18 +4959,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
+      tasksRef.current = next;
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
       return next;
     });
 
-    saveTaskToFirestore(updated);
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updated })
-      }).catch(() => {});
-    } catch (e) {}
+    pushTaskMutation(updated);
 
     const savedMinutes = Math.round(newAccumulatedMs / 60000);
     if (options?.reason === 'idle_auto_pause' || options?.reason === 'idle_manual_pause') {
@@ -4826,18 +5006,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
+      tasksRef.current = next;
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
       return next;
     });
 
-    saveTaskToFirestore(updated);
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updated })
-      }).catch(() => {});
-    } catch (e) {}
+    pushTaskMutation(updated);
 
     logActivity('task', 'استئناف العمل الفعلي (Resume)', `قام ${currentUser.name} باستئناف مؤقت: ${target.title}`);
   };
@@ -4908,20 +5082,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setTasks(prev => {
       const nextTasks = prev.map(task => (task.id === taskId ? updatedTask : task));
+      tasksRef.current = nextTasks;
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(nextTasks));
       return nextTasks;
     });
 
-    saveTaskToFirestore(updatedTask);
-
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updatedTask }),
-        keepalive: true
-      }).catch(err => console.warn('[SWIFTMYND] Stop timer sync notice:', err));
-    } catch (e) {}
+    pushTaskMutation(updatedTask);
 
     if (isMarkingDone) {
       try {
@@ -4969,19 +5135,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setTasks(prev => {
       const nextTasks = prev.map(task => (task.id === taskId ? updatedTask : task));
+      tasksRef.current = nextTasks;
       safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(nextTasks));
       return nextTasks;
     });
 
-    saveTaskToFirestore(updatedTask);
-
-    try {
-      fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: updatedTask })
-      }).catch(() => {});
-    } catch (e) {}
+    pushTaskMutation(updatedTask);
 
     logActivity(
       'task',
@@ -4991,21 +5150,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteTimeLog = (taskId: string, logId: string) => {
-    setTasks(prev =>
-      prev.map(task => {
-        if (task.id === taskId) {
-          const removed = task.timeLogs?.find(l => l.id === logId);
-          const newLogs = (task.timeLogs || []).filter(l => l.id !== logId);
-          const totalMins = Math.max(0, (task.totalLoggedMinutes || 0) - (removed?.durationMinutes || 0));
-          return {
-            ...task,
-            timeLogs: newLogs,
-            totalLoggedMinutes: totalMins
-          };
-        }
-        return task;
-      })
-    );
+    const existing = tasksRef.current.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
+    if (!existing) return;
+    const removed = existing.timeLogs?.find(l => l.id === logId);
+    const newLogs = (existing.timeLogs || []).filter(l => l.id !== logId);
+    const totalMins = Math.max(0, (existing.totalLoggedMinutes || 0) - (removed?.durationMinutes || 0));
+    const updatedTask: Task = {
+      ...existing,
+      timeLogs: newLogs,
+      totalLoggedMinutes: totalMins,
+      updatedAt: new Date().toISOString()
+    };
+    lastLocalMutationTimeRef.current = Date.now();
+    setTasks(prev => {
+      const next = prev.map(task => (task.id === taskId ? updatedTask : task));
+      tasksRef.current = next;
+      return next;
+    });
+    pushTaskMutation(updatedTask);
   };
 
   const addTaskComment = (taskId: string, content: string, mentionedUserIds: string[]) => {
@@ -5081,13 +5243,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Instant Firebase Firestore Sync
     const updatedWithComments: Task = {
       ...targetTask,
-      comments: [...(targetTask.comments || []), newComment]
+      comments: [...(targetTask.comments || []), newComment],
+      updatedAt: new Date().toISOString()
     };
     saveTaskToFirestore(updatedWithComments);
 
     logActivity('task', 'منشن في مهمة', `${currentUser.name} أضاف تعليقاً ومنشن في: ${targetTask.title}`);
 
-    // Instant server sync
+    // Persistent outbox + instant server sync
+    enqueueTaskOutbox({
+      kind: 'comment',
+      id: newComment.id,
+      taskId,
+      comment: newComment,
+      notifications: createdNotifs,
+      queuedAt: Date.now()
+    });
     try {
       fetch('/api/tasks/comment', {
         method: 'POST',
@@ -5096,8 +5267,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           taskId,
           comment: newComment,
           notifications: createdNotifs
+        }),
+        keepalive: true
+      })
+        .then(async res => {
+          if (res.ok) {
+            removeTaskOutbox('comment', newComment.id);
+            const data = await res.json().catch(() => null);
+            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+          }
         })
-      }).catch(() => {});
+        .catch(() => {});
     } catch (e) {}
   };
 
@@ -6316,13 +6496,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       unsubscribeTasks = onTasksSnapshot(remoteTasks => {
         if (Array.isArray(remoteTasks)) {
-          if (Date.now() - lastLocalMutationTimeRef.current < 1500) {
+          if (Date.now() - lastLocalMutationTimeRef.current < 1000) {
             return;
           }
           if (remoteTasks.length > 0) {
             isSyncingFromServerRef.current = true;
+            const localDeletedSet = new Set(deletedTasksRef.current.map(t => t.id));
             setTasks(prev => {
-              const merged = mergeTasksListIntegrity(prev, remoteTasks);
+              const merged = mergeTasksListIntegrity(prev, remoteTasks, localDeletedSet);
+              tasksRef.current = merged;
               safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged));
               return merged;
             });
@@ -6485,19 +6667,53 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
 
+            if (payload.tasksUpdatedAt) {
+              lastTasksUpdatedAtRef.current = payload.tasksUpdatedAt;
+            }
+            const sseDeletedTaskIds = new Set<string>(Array.from(serverDeletedSet) as string[]);
+            if (payload.deletedTaskId) sseDeletedTaskIds.add(payload.deletedTaskId);
+            if (Array.isArray(payload.deletedTaskIds)) {
+              payload.deletedTaskIds.forEach((dId: string) => {
+                if (dId) sseDeletedTaskIds.add(dId);
+              });
+            }
+
             if (Array.isArray(payload.tasks)) {
-              const cleanTasks = payload.tasks.filter((t: any) => !serverDeletedSet.has(t.id));
+              const cleanTasks = payload.tasks.filter((t: any) => !sseDeletedTaskIds.has(t.id));
               setTasks(prev => {
-                const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks);
+                const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks, sseDeletedTaskIds);
                 if (JSON.stringify(prev) !== JSON.stringify(mergedTasks)) {
                   isSyncingFromServerRef.current = true;
+                  tasksRef.current = mergedTasks;
                   safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
                   return mergedTasks;
                 }
                 return prev;
               });
+            } else if (payload.task && payload.task.id) {
+              // Fast atomic single-task live sync across all mobiles & PCs
+              setTasks(prev => {
+                const mergedTasks = mergeTasksListIntegrity(prev, [payload.task], sseDeletedTaskIds);
+                isSyncingFromServerRef.current = true;
+                tasksRef.current = mergedTasks;
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
+                return mergedTasks;
+              });
+            } else if (sseDeletedTaskIds.size > 0) {
+              // Fast atomic deletion across all mobiles & PCs
+              setTasks(prev => {
+                const next = prev.filter(t => !sseDeletedTaskIds.has(t.id));
+                if (next.length !== prev.length) {
+                  isSyncingFromServerRef.current = true;
+                  tasksRef.current = next;
+                  safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
+                  return next;
+                }
+                return prev;
+              });
             }
             if (Array.isArray(payload.deletedTasks)) {
+              deletedTasksRef.current = payload.deletedTasks;
               setDeletedTasks(payload.deletedTasks);
               safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}deleted_tasks`, JSON.stringify(payload.deletedTasks));
             }
@@ -6565,6 +6781,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (payload.type === 'ATTENDANCE_MUTATION' || payload.type === 'FULL_SYNC') {
+            if (payload.attendanceUpdatedAt) {
+              lastAttendanceUpdatedAtRef.current = payload.attendanceUpdatedAt;
+            }
             if (payload.deletedId) {
               setAttendanceRecords(prev => {
                 const next = prev.filter(r => r.id !== payload.deletedId);
@@ -6756,6 +6975,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       void flushPendingAttendanceOutbox();
+      void flushPendingTasksOutbox();
       if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
         connectSSE();
       }
@@ -6790,18 +7010,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const serverData = await res.json();
           if (!isMounted || !serverData || typeof serverData !== 'object') return;
 
-          const serverDeletedSet = new Set((serverData.deletedTasks || []).map((t: any) => t.id));
+          const serverDeletedSet = new Set<string>((serverData.deletedTasks || []).map((t: any) => t.id));
+          if (serverData.tasksUpdatedAt || serverData.updatedAt) {
+            lastTasksUpdatedAtRef.current = serverData.tasksUpdatedAt || serverData.updatedAt;
+          }
+          if (serverData.attendanceUpdatedAt || serverData.updatedAt) {
+            lastAttendanceUpdatedAtRef.current = serverData.attendanceUpdatedAt || serverData.updatedAt;
+          }
 
           if (Array.isArray(serverData.tasks)) {
             const cleanTasks = serverData.tasks.filter((t: any) => !serverDeletedSet.has(t.id));
             isSyncingFromServerRef.current = true;
             setTasks(prev => {
-              const merged = mergeTasksListIntegrity(prev, cleanTasks);
+              const merged = mergeTasksListIntegrity(prev, cleanTasks, serverDeletedSet);
+              tasksRef.current = merged;
               safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged));
               return merged;
             });
           }
           if (Array.isArray(serverData.deletedTasks)) {
+            deletedTasksRef.current = serverData.deletedTasks;
             setDeletedTasks(serverData.deletedTasks);
             safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}deleted_tasks`, JSON.stringify(serverData.deletedTasks));
           }
@@ -6983,25 +7211,32 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Real-time polling & window focus listener to guarantee fresh tasks across all devices
   useEffect(() => {
     const fetchFreshTasks = async () => {
-      // Avoid overriding freshly added or edited tasks while request is settling
-      if (Date.now() - lastLocalMutationTimeRef.current < 2500) {
-        return;
-      }
+      await flushPendingTasksOutbox();
       try {
-        const res = await fetch('/api/tasks?_t=' + Date.now(), {
+        const sinceParam = lastTasksUpdatedAtRef.current
+          ? `&since=${encodeURIComponent(lastTasksUpdatedAtRef.current)}`
+          : '';
+        const res = await fetch('/api/tasks?_t=' + Date.now() + sinceParam, {
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
         });
         if (res.ok) {
           const serverData = await res.json();
-          const serverDeletedSet = new Set((serverData?.deletedTasks || []).map((t: any) => t.id));
+          if (serverData?.tasksUpdatedAt || serverData?.updatedAt) {
+            lastTasksUpdatedAtRef.current = serverData.tasksUpdatedAt || serverData.updatedAt;
+          }
+          if (serverData?.unchanged) {
+            return;
+          }
+          const serverDeletedSet = new Set<string>((serverData?.deletedTasks || []).map((t: any) => t.id));
 
           if (serverData && Array.isArray(serverData.tasks)) {
             const cleanTasks = serverData.tasks.filter((t: any) => !serverDeletedSet.has(t.id));
             setTasks(prev => {
-              const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks);
+              const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks, serverDeletedSet);
               if (JSON.stringify(prev) !== JSON.stringify(mergedTasks)) {
                 isSyncingFromServerRef.current = true;
+                tasksRef.current = mergedTasks;
                 safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
                 return mergedTasks;
               }
@@ -7126,16 +7361,23 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {}
     };
 
-    // Lightweight attendance outbox flush & fresh check so mobile wake-up syncs immediately
+    // Lightweight attendance outbox flush & versioned fresh check so mobile wake-up syncs immediately
     const fetchFreshAttendanceOnly = async () => {
       try {
         await flushPendingAttendanceOutbox();
-        const res = await fetch('/api/attendance?_t=' + Date.now(), {
+        const sinceParam = lastAttendanceUpdatedAtRef.current
+          ? `&since=${encodeURIComponent(lastAttendanceUpdatedAtRef.current)}`
+          : '';
+        const res = await fetch('/api/attendance?_t=' + Date.now() + sinceParam, {
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
         });
         if (!res.ok) return;
         const data = await res.json();
+        if (data?.attendanceUpdatedAt || data?.updatedAt) {
+          lastAttendanceUpdatedAtRef.current = data.attendanceUpdatedAt || data.updatedAt;
+        }
+        if (data?.unchanged) return;
         if (data && Array.isArray(data.attendanceRecords) && data.attendanceRecords.length > 0) {
           setAttendanceRecords(prev => {
             const merged = mergeAttendanceLists(prev, data.attendanceRecords);
@@ -7161,7 +7403,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       runSyncTick();
-    }, 4000);
+    }, 3000);
     window.addEventListener('focus', runSyncTick);
     window.addEventListener('online', runSyncTick);
     window.addEventListener('pageshow', runSyncTick);

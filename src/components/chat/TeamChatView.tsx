@@ -37,7 +37,9 @@ import {
   getMessageReceiptState,
   getLastMessageForTarget,
   getUnreadCountForMember,
-  isSameUserId
+  isSameUserId,
+  sortChatMembersByActivity,
+  sortChatChannelsByActivity
 } from '../../utils/chatSecurity';
 import {
   prepareChatAttachment,
@@ -214,11 +216,26 @@ export const TeamChatView: React.FC = () => {
       (c.description || '').toLowerCase().includes(q);
 
     return {
-      publicChannels: visibleChannels.filter(c => !c.isGroup && !c.isSelfChat && matches(c)),
-      teamGroups: visibleChannels.filter(c => c.isGroup && !c.isSelfChat && matches(c)),
-      selfChatChannels: visibleChannels.filter(c => c.isSelfChat && matches(c))
+      publicChannels: sortChatChannelsByActivity({
+        channels: visibleChannels.filter(c => !c.isGroup && !c.isSelfChat && matches(c)),
+        messages,
+        unreadPerTarget,
+        currentUserId: currentUser?.id
+      }),
+      teamGroups: sortChatChannelsByActivity({
+        channels: visibleChannels.filter(c => c.isGroup && !c.isSelfChat && matches(c)),
+        messages,
+        unreadPerTarget,
+        currentUserId: currentUser?.id
+      }),
+      selfChatChannels: sortChatChannelsByActivity({
+        channels: visibleChannels.filter(c => c.isSelfChat && matches(c)),
+        messages,
+        unreadPerTarget,
+        currentUserId: currentUser?.id
+      })
     };
-  }, [visibleChannels, searchQuery]);
+  }, [visibleChannels, searchQuery, messages, unreadPerTarget, currentUser?.id]);
 
   // All 1-on-1 conversations for Admin audit mode (strictly excludes self-chats!)
   const allTeamConversations = useMemo(() => {
@@ -274,7 +291,7 @@ export const TeamChatView: React.FC = () => {
 
   // Displayed team members in DM section
   const filteredTeamMembers = useMemo(() => {
-    return getVisibleTeamMembersForUser({
+    const visible = getVisibleTeamMembersForUser({
       team,
       currentUser,
       messages,
@@ -283,7 +300,13 @@ export const TeamChatView: React.FC = () => {
       searchQuery,
       includeAllTeam: true
     });
-  }, [team, currentUser, messages, activeChatId, activeChatType, searchQuery]);
+    return sortChatMembersByActivity({
+      members: visible,
+      messages,
+      unreadPerTarget,
+      currentUserId: currentUser?.id
+    });
+  }, [team, currentUser, messages, activeChatId, activeChatType, searchQuery, unreadPerTarget]);
 
   // Default "Me" self-chat last message
   const defaultSelfLastMsg = useMemo(() => {
@@ -946,7 +969,7 @@ export const TeamChatView: React.FC = () => {
                                 </span>
                               </div>
                               <div className="flex items-center justify-between gap-2 mt-0.5">
-                                <div className="text-[11px] text-slate-500 truncate flex items-center gap-1 min-w-0">
+                                <div className={`text-[11px] truncate flex items-center gap-1 min-w-0 ${unread > 0 ? 'text-slate-800 font-bold' : 'text-slate-500'}`}>
                                   {lastIsMine && !lastMsg?.isSystem && (
                                     lastReceipt?.isRead
                                       ? <CheckCheck className="w-3.5 h-3.5 text-[#0284c7] shrink-0" />
@@ -1011,13 +1034,13 @@ export const TeamChatView: React.FC = () => {
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-slate-900 truncate">{channel.name}</span>
+                              <span className={`text-xs truncate ${unread > 0 ? 'font-black text-slate-900' : 'font-bold text-slate-900'}`}>{channel.name}</span>
                               <span className={`text-[10px] shrink-0 ${unread > 0 ? 'text-emerald-600 font-bold' : 'text-slate-400'}`}>
                                 {formatSidebarTime(lastMsg?.timestamp)}
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-2 mt-0.5">
-                              <div className="text-[11px] text-slate-500 truncate flex items-center gap-1 min-w-0">
+                              <div className={`text-[11px] truncate flex items-center gap-1 min-w-0 ${unread > 0 ? 'text-slate-800 font-bold' : 'text-slate-500'}`}>
                                 {lastIsMine && (
                                   lastReceipt?.isRead
                                     ? <CheckCheck className="w-3.5 h-3.5 text-[#0284c7] shrink-0" />
@@ -1090,7 +1113,7 @@ export const TeamChatView: React.FC = () => {
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-slate-900 truncate flex items-center gap-1">
+                              <span className={`text-xs truncate flex items-center gap-1 ${unread > 0 ? 'font-black text-slate-900' : 'font-bold text-slate-900'}`}>
                                 <span>{member.name}</span>
                                 {member.accessLevel === 'admin' && (
                                   <span className="text-[9px] bg-blue-100 text-blue-800 px-1 rounded font-bold">
@@ -1103,7 +1126,7 @@ export const TeamChatView: React.FC = () => {
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-2 mt-0.5">
-                              <div className="text-[11px] text-slate-500 truncate flex items-center gap-1 min-w-0">
+                              <div className={`text-[11px] truncate flex items-center gap-1 min-w-0 ${unread > 0 ? 'text-slate-800 font-bold' : 'text-slate-500'}`}>
                                 {lastIsMine && (
                                   lastReceipt?.isRead
                                     ? <CheckCheck className="w-3.5 h-3.5 text-[#0284c7] shrink-0" />
