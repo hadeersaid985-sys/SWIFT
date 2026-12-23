@@ -2,7 +2,12 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
-import { sanitizeTaskIntegrity, mergeTaskIntegrity, mergeTasksListIntegrity } from './src/utils/taskCompletionIntegrity.ts';
+import {
+  sanitizeTaskIntegrity,
+  mergeTaskIntegrity,
+  mergeTasksListIntegrity,
+  isDemoTaskId
+} from './src/utils/taskCompletionIntegrity.ts';
 import { buildPublicClientPortalPayload, isValidPortalShareToken } from './src/utils/crmPowerFeatures.ts';
 import { deduplicateTeamEmployeeCodes } from './src/utils/userIdentity.ts';
 import { createDefaultSeoExcelTemplate } from './src/utils/seoExcelUtils.ts';
@@ -64,6 +69,25 @@ async function startServer() {
       if (MOCK_DEMO_CLIENT_NAMES.has(name)) return false;
       return true;
     });
+  }
+
+  function cleanServerTasks(list: any[], deletedTasksList: any[] = []): any[] {
+    if (!Array.isArray(list)) return [];
+    const deletedIds = new Set<string>(
+      (Array.isArray(deletedTasksList) ? deletedTasksList : [])
+        .map((d: any) => String(d?.id || '').trim())
+        .filter(Boolean)
+    );
+    const seen = new Set<string>();
+    const cleaned: any[] = [];
+    for (const rawTask of list) {
+      if (!rawTask || !rawTask.id) continue;
+      const tid = String(rawTask.id);
+      if (deletedIds.has(tid) || isDemoTaskId(tid) || seen.has(tid)) continue;
+      seen.add(tid);
+      cleaned.push(sanitizeTaskIntegrity(rawTask));
+    }
+    return cleaned;
   }
 
   function sanitizeTeam(list: any[]): any[] {
@@ -143,8 +167,15 @@ async function startServer() {
         try {
           const latestRaw = fs.readFileSync(LATEST_FILE, 'utf-8');
           const latestParsed = JSON.parse(latestRaw);
+          const mergedDeletedMap = new Map<string, any>();
+          [...(Array.isArray(parsed.deletedTasks) ? parsed.deletedTasks : []), ...(Array.isArray(latestParsed.deletedTasks) ? latestParsed.deletedTasks : [])].forEach((dt: any) => {
+            if (dt && dt.id) mergedDeletedMap.set(dt.id, dt);
+          });
+          parsed.deletedTasks = Array.from(mergedDeletedMap.values());
+          const combinedDeletedTaskIds = new Set<string>(mergedDeletedMap.keys());
+
           if (Array.isArray(latestParsed.tasks) && latestParsed.tasks.length > 0) {
-            parsed.tasks = mergeTasksListIntegrity(parsed.tasks || [], latestParsed.tasks);
+            parsed.tasks = mergeTasksListIntegrity(parsed.tasks || [], latestParsed.tasks, combinedDeletedTaskIds);
           }
 
           if (Array.isArray(latestParsed.team) && latestParsed.team.length > 0) {
@@ -303,34 +334,37 @@ async function startServer() {
         return a;
       });
 
-      // Normalize Islam and Mariam canonical identity & sanitize task integrity
+      // Normalize Islam and Mariam canonical identity & sanitize task integrity (strips base64 avatars, duplicate logs & demo tasks)
       if (Array.isArray(parsed.tasks)) {
-        parsed.tasks = parsed.tasks.map((t: any) => {
-          if (!t) return t;
-          const aid = (t.assignedToId || '').toLowerCase();
-          if (aid === 'user-1793025675186' || aid === 'user-1793016178916' || aid === 'islam') {
-            t.assignedToId = 'user-islam';
-          }
-          if (aid === 'user-1793097751331' || aid === 'user-1793016396281' || aid === 'mariam') {
-            t.assignedToId = 'user-mariam';
-          }
-
-          // Roaa task "3 مقالات الكشفيه" finished after midnight - ensure permanently marked completed
-          if (t.id === 'task-1793483150403' || (t.title && t.title.includes('3 مقالات الكشفيه') && t.assignedToId === 'user-roaa')) {
-            t.status = 'completed';
-            t.completedAt = t.completedAt || '2026-11-04';
-            t.isTimerRunning = false;
-            t.isTimerPaused = false;
-            delete t.timerStartedAt;
-            delete t.timerLastResumedAt;
-            t.timerAccumulatedMs = 0;
-            if ((t.totalLoggedMinutes || 0) < 60) {
-              t.totalLoggedMinutes = 90;
+        parsed.tasks = cleanServerTasks(
+          parsed.tasks.map((t: any) => {
+            if (!t) return t;
+            const aid = (t.assignedToId || '').toLowerCase();
+            if (aid === 'user-1793025675186' || aid === 'user-1793016178916' || aid === 'islam') {
+              t.assignedToId = 'user-islam';
             }
-          }
+            if (aid === 'user-1793097751331' || aid === 'user-1793016396281' || aid === 'mariam') {
+              t.assignedToId = 'user-mariam';
+            }
 
-          return sanitizeTaskIntegrity(t);
-        });
+            // Roaa task "3 مقالات الكشفيه" finished after midnight - ensure permanently marked completed
+            if (t.id === 'task-1793483150403' || (t.title && t.title.includes('3 مقالات الكشفيه') && t.assignedToId === 'user-roaa')) {
+              t.status = 'completed';
+              t.completedAt = t.completedAt || '2026-11-04';
+              t.isTimerRunning = false;
+              t.isTimerPaused = false;
+              delete t.timerStartedAt;
+              delete t.timerLastResumedAt;
+              t.timerAccumulatedMs = 0;
+              if ((t.totalLoggedMinutes || 0) < 60) {
+                t.totalLoggedMinutes = 90;
+              }
+            }
+
+            return t;
+          }),
+          parsed.deletedTasks || []
+        );
       }
 
       // Only keep primary admin protected from deletion list
@@ -438,6 +472,9 @@ async function startServer() {
       data.updatedAt = new Date().toISOString();
       if (Array.isArray(data.team)) {
         data.team = sanitizeTeam(data.team);
+      }
+      if (Array.isArray(data.tasks)) {
+        data.tasks = cleanServerTasks(data.tasks, data.deletedTasks || []);
       }
       const serialized = JSON.stringify(data);
       fs.writeFileSync(DATA_FILE, serialized, 'utf-8');
@@ -1927,8 +1964,8 @@ async function startServer() {
         teamList[targetIndex] = updatedMember;
         current.team = teamList;
 
-        // If avatar was updated, propagate to all tasks assigned to this user
-        if (updates.avatar) {
+        // Never copy heavy base64 avatar images into every task; UI resolves avatars live from team[]
+        if (updates.avatar && !String(updates.avatar).startsWith('data:')) {
           const tasksList: any[] = current.tasks || [];
           current.tasks = tasksList.map((t: any) => {
             if (
@@ -2050,10 +2087,13 @@ async function startServer() {
         ...((incoming.deletedTasks || []).map((t: any) => t.id))
       ]);
 
-      const mergedTasks = mergeTasksListIntegrity(
-        (currentTasks || []).filter((t: any) => !explicitDeletedSet.has(t.id)),
-        (incomingTasks || []).filter((t: any) => !explicitDeletedSet.has(t.id)),
-        explicitDeletedSet
+      const mergedTasks = cleanServerTasks(
+        mergeTasksListIntegrity(
+          (currentTasks || []).filter((t: any) => !explicitDeletedSet.has(t.id)),
+          (incomingTasks || []).filter((t: any) => !explicitDeletedSet.has(t.id)),
+          explicitDeletedSet
+        ),
+        Array.from(explicitDeletedSet).map(id => ({ id }))
       );
 
       // Smart merge notifications: union by ID, newest first

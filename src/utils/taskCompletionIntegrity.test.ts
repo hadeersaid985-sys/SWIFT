@@ -5,6 +5,10 @@ import {
   sanitizeTaskIntegrity,
   mergeTaskIntegrity,
   mergeTasksListIntegrity,
+  reconcileAuthoritativeTasks,
+  stripHeavyAvatarDataFromTask,
+  deduplicateAutoTimeLogs,
+  isDemoTaskId,
   MAX_UNATTENDED_TIMER_MS
 } from './taskCompletionIntegrity';
 
@@ -135,6 +139,7 @@ test('Task Completion Integrity - dangling overnight timer from previous day is 
   assert.equal(sanitized.timerStartedAt, undefined);
   assert.ok(sanitized.totalLoggedMinutes! > 0, 'Capped session recorded into totalLoggedMinutes');
   assert.ok(sanitized.timeLogs && sanitized.timeLogs.length > 0, 'Capped time log recorded');
+  assert.ok(sanitized.timeLogs![0].id.startsWith('log-cap-task-test-overnight-'), 'Cap log ID must be deterministic');
 });
 
 test('Task Completion Integrity - mergeTasksListIntegrity protects entire list', () => {
@@ -240,4 +245,76 @@ test('Task Completion Integrity - deletedTaskIds drops deleted tasks from both l
   const merged = mergeTasksListIntegrity(local, [], new Set(['gone']));
   assert.deepEqual(merged.map(t => t.id), ['keep']);
 });
+
+test('stripHeavyAvatarDataFromTask removes data: base64 blobs while preserving http URLs', () => {
+  const task: any = {
+    id: 'task-1799999999999',
+    title: 'Test',
+    description: '',
+    dueDate: '2026-12-23',
+    assignedToId: 'user-yomna',
+    assigneeAvatar: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    priority: 'medium',
+    status: 'todo',
+    category: 'إداري',
+    subtasks: [],
+    timeLogs: [
+      { id: 'l1', memberId: 'user-yomna', memberName: 'Yomna', memberAvatar: 'data:image/png;base64,iVBOR', startDate: '2026-12-23', startTime: '09:00', endDate: '2026-12-23', endTime: '10:00', durationMinutes: 60, note: '', createdAt: '2026-12-23' },
+      { id: 'l2', memberId: 'user-1', memberName: 'Hadeer', memberAvatar: 'https://example.com/a.png', startDate: '2026-12-23', startTime: '10:00', endDate: '2026-12-23', endTime: '10:30', durationMinutes: 30, note: '', createdAt: '2026-12-23' }
+    ],
+    comments: [
+      { id: 'c1', taskId: 'task-1799999999999', authorId: 'user-yomna', authorName: 'Yomna', authorAvatar: 'data:image/jpeg;base64,abc', content: 'hi', mentionedUserIds: [], createdAt: 'الآن' }
+    ],
+    createdAt: '2026-12-23'
+  };
+
+  const cleaned: any = stripHeavyAvatarDataFromTask(task);
+  assert.equal(cleaned.assigneeAvatar, undefined);
+  assert.equal(cleaned.timeLogs[0].memberAvatar, undefined);
+  assert.equal(cleaned.timeLogs[1].memberAvatar, 'https://example.com/a.png');
+  assert.equal(cleaned.comments[0].authorAvatar, undefined);
+});
+
+test('deduplicateAutoTimeLogs collapses repeated log-cap spam entries', () => {
+  const logs = [
+    { id: 'log-cap-1', memberId: 'user-maibel', memberName: 'M', startDate: '2026-11-09', startTime: '10:00', endDate: '2026-11-09', endTime: '18:00', durationMinutes: 600, note: 'cap', createdAt: '2026-11-09' },
+    { id: 'log-cap-2', memberId: 'user-maibel', memberName: 'M', startDate: '2026-11-09', startTime: '10:00', endDate: '2026-11-09', endTime: '18:00', durationMinutes: 600, note: 'cap', createdAt: '2026-11-09' },
+    { id: 'log-cap-3', memberId: 'user-maibel', memberName: 'M', startDate: '2026-11-08', startTime: '10:00', endDate: '2026-11-08', endTime: '18:00', durationMinutes: 600, note: 'cap', createdAt: '2026-11-08' },
+    { id: 'log-manual-1', memberId: 'user-maibel', memberName: 'M', startDate: '2026-11-09', startTime: '12:00', endDate: '2026-11-09', endTime: '13:00', durationMinutes: 60, note: 'manual', createdAt: '2026-11-09' }
+  ];
+
+  const { logs: deduped, changed } = deduplicateAutoTimeLogs(logs);
+  assert.equal(changed, true);
+  assert.equal(deduped.length, 3);
+});
+
+test('isDemoTaskId identifies seed/template tasks only', () => {
+  assert.equal(isDemoTaskId('task-102'), true);
+  assert.equal(isDemoTaskId('task-115'), true);
+  assert.equal(isDemoTaskId('task-mgr-private-1'), true);
+  assert.equal(isDemoTaskId('task-1797870770794'), false);
+});
+
+test('reconcileAuthoritativeTasks removes stale/demo local tasks and keeps pending outbox tasks', () => {
+  const local: Task[] = [
+    { id: 'task-102', title: 'demo', description: '', dueDate: '2026-12-01', assignedToId: 'user-2', priority: 'low', status: 'completed', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-01' },
+    { id: 'task-1790000000001', title: 'old removed on pc', description: '', dueDate: '2026-11-01', assignedToId: 'user-1', priority: 'low', status: 'todo', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-11-01' },
+    { id: 'task-1790000000002', title: 'queued offline on mobile', description: '', dueDate: '2026-12-23', assignedToId: 'user-1', priority: 'high', status: 'todo', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-23' },
+    { id: 'task-1790000000003', title: 'shared', description: '', dueDate: '2026-12-23', assignedToId: 'user-1', priority: 'medium', status: 'todo', updatedAt: '2026-12-20T10:00:00.000Z', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-20' }
+  ];
+  const server: Task[] = [
+    { id: 'task-1790000000003', title: 'shared updated on pc', description: '', dueDate: '2026-12-23', assignedToId: 'user-1', priority: 'urgent', status: 'in_progress', updatedAt: '2026-12-23T08:00:00.000Z', category: 'إداري', subtasks: [], timeLogs: [], createdAt: '2026-12-20' },
+    { id: 'task-1790000000004', title: 'new from pc', description: '', dueDate: '2026-12-24', assignedToId: 'user-yomna', priority: 'high', status: 'todo', category: 'تسويق', subtasks: [], timeLogs: [], createdAt: '2026-12-23' }
+  ];
+
+  const reconciled = reconcileAuthoritativeTasks(local, server, new Set(), new Set(['task-1790000000002']));
+  assert.deepEqual(
+    reconciled.map(t => t.id).sort(),
+    ['task-1790000000002', 'task-1790000000003', 'task-1790000000004']
+  );
+  const shared = reconciled.find(t => t.id === 'task-1790000000003')!;
+  assert.equal(shared.title, 'shared updated on pc');
+  assert.equal(shared.status, 'in_progress');
+});
+
 

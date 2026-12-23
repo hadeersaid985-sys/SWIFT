@@ -36,6 +36,7 @@ import {
   markSeedSentinel,
   tripFirestoreCircuit
 } from './utils/firestoreResilience';
+import { isDemoTaskId, sanitizeTaskIntegrity } from './utils/taskCompletionIntegrity';
 
 // Initialize Firebase App
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -251,8 +252,8 @@ const DEFAULT_COLLECTION_LIMIT = 200;
 const SMALL_COLLECTION_LIMIT = 60;
 const CHAT_MESSAGES_LIMIT = 120;
 const ATTENDANCE_LIMIT = 150;
-const TASKS_LIMIT = 250;
-const DELETED_ITEMS_LIMIT = 100;
+const TASKS_LIMIT = 500;
+const DELETED_ITEMS_LIMIT = 150;
 const NOTIFICATIONS_LIMIT = 50;
 const TEAM_LIMIT = 50;
 
@@ -260,10 +261,10 @@ const TEAM_LIMIT = 50;
  * Save / Update a task in Firestore in real-time
  */
 export async function saveTaskToFirestore(task: Task): Promise<void> {
-  if (!task || !task.id || !canUseFirestoreNow()) return;
+  if (!task || !task.id || isDemoTaskId(task.id) || !canUseFirestoreNow()) return;
   try {
     const taskRef = doc(db, TASKS_COLLECTION, task.id);
-    const cleanPayload: any = { ...task };
+    const cleanPayload: any = { ...sanitizeTaskIntegrity(task) };
     const isCompleted = cleanPayload.status === 'completed' || Boolean(cleanPayload.completedAt);
     if (isCompleted) {
       cleanPayload.isTimerRunning = false;
@@ -362,7 +363,10 @@ export function onTasksSnapshot(onUpdate: (tasks: Task[]) => void, onError?: (er
       snapshot => {
         const tasks: Task[] = [];
         snapshot.forEach(docSnap => {
-          tasks.push(docSnap.data() as Task);
+          const data = docSnap.data() as Task;
+          if (data && data.id && !isDemoTaskId(data.id)) {
+            tasks.push(sanitizeTaskIntegrity(data));
+          }
         });
         onUpdate(tasks);
       },

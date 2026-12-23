@@ -800,7 +800,7 @@ export const TasksView: React.FC = () => {
     addManualTimeLog(manualLogTaskId, {
       memberId: assignedMember.id,
       memberName: assignedMember.name,
-      memberAvatar: assignedMember.avatar,
+      memberAvatar: assignedMember.avatar?.startsWith('data:') ? undefined : assignedMember.avatar,
       startDate: manualStartDate,
       startTime: manualStartTime,
       endDate: manualEndDate,
@@ -3674,7 +3674,7 @@ export const TasksView: React.FC = () => {
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2">
                             <img
-                              src={log.memberAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'}
+                              src={log.memberAvatar || team.find(m => m.id === log.memberId)?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'}
                               alt={log.memberName}
                               className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
                             />
@@ -5250,7 +5250,7 @@ export const TasksView: React.FC = () => {
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <img
-                              src={comment.authorAvatar}
+                              src={comment.authorAvatar || team.find(m => m.id === comment.authorId)?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'}
                               alt={comment.authorName}
                               className="w-6 h-6 rounded-full object-cover border border-slate-200"
                             />

@@ -98,7 +98,10 @@ import {
 import {
   sanitizeTaskIntegrity,
   mergeTaskIntegrity,
-  mergeTasksListIntegrity
+  mergeTasksListIntegrity,
+  reconcileAuthoritativeTasks,
+  stripHeavyAvatarDataFromTask,
+  isDemoTaskId
 } from '../utils/taskCompletionIntegrity';
 import {
   saveTaskToFirestore,
@@ -1248,7 +1251,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const parsed: Task[] = JSON.parse(saved);
         if (Array.isArray(parsed)) {
           let result = parsed
-            .filter(t => !deletedIds.has(t.id))
+            .filter(t => t && t.id && !deletedIds.has(t.id) && !isDemoTaskId(t.id))
+            .map(t => sanitizeTaskIntegrity({ ...t }))
             .map(t => {
               const initT = INITIAL_TASKS.find(x => x.id === t.id);
               const updated = { ...t };
@@ -1302,16 +1306,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return updated;
             });
 
-          if (!result.some(t => t.id === 'task-mgr-private-1') && !deletedIds.has('task-mgr-private-1')) {
-            const privTask = INITIAL_TASKS.find(t => t.id === 'task-mgr-private-1');
-            if (privTask) result = [privTask, ...result];
-          }
-
           return result;
         }
       }
     } catch {}
-    return INITIAL_TASKS;
+    return [];
   });
 
   const [deletedTasks, setDeletedTasks] = useState<Task[]>(() => {
@@ -1363,6 +1362,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = readTasksOutbox().filter(x => !(x.kind === entry.kind && x.id === entry.id));
     existing.push(entry);
     writeTasksOutbox(existing);
+  };
+
+  const getPendingTaskUpsertIds = (): Set<string> => {
+    const ids = new Set<string>();
+    readTasksOutbox().forEach(entry => {
+      if (entry.kind === 'upsert' && entry.id) ids.add(entry.id);
+    });
+    return ids;
   };
 
   const removeTaskOutbox = (kind: TaskOutboxEntry['kind'], id: string) => {
@@ -1430,7 +1437,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const pushTaskMutation = (task: Task, extra?: { notifications?: AppNotification[]; activity?: any }) => {
-    const stamped: Task = { ...task, updatedAt: task.updatedAt || new Date().toISOString() };
+    const stamped: Task = sanitizeTaskIntegrity({ ...task, updatedAt: task.updatedAt || new Date().toISOString() });
     enqueueTaskOutbox({
       kind: 'upsert',
       id: stamped.id,
@@ -1828,7 +1835,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [team]);
 
   useEffect(() => {
-    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(tasks));
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(tasks.map(t => stripHeavyAvatarDataFromTask(t))));
   }, [tasks]);
 
   useEffect(() => {
@@ -4303,10 +4310,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return diff <= 0;
   }).length;
 
-  // Sync to safeStorage
-  useEffect(() => {
-    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(tasks));
-  }, [tasks]);
+  // Sync to safeStorage (tasks already persisted via sanitized effect above)
 
   useEffect(() => {
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}team`, JSON.stringify(team));
@@ -4477,7 +4481,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         taskId: newTaskId,
         authorId: currentUser.id,
         authorName: currentUser.name,
-        authorAvatar: currentUser.avatar,
+        authorAvatar: currentUser.avatar?.startsWith('data:') ? '' : (currentUser.avatar || ''),
         content: `تم إنشاء المهمة وتضمين منشن لأعضاء الفريق (${mentionedNames}) مع موعد تسليم: ${newTaskData.dueDate} ${newTaskData.dueTime || ''}`,
         createdAt: 'الآن',
         mentionedUserIds: finalMentionedUserIds
@@ -4845,7 +4849,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: 'log-' + Date.now(),
         memberId: currentUser.id,
         memberName: currentUser.name,
-        memberAvatar: currentUser.avatar,
+        memberAvatar: currentUser.avatar?.startsWith('data:') ? undefined : currentUser.avatar,
         startDate: todayStr,
         startTime: timeStr,
         endDate: todayStr,
@@ -5051,7 +5055,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: 'log-' + Date.now(),
       memberId: currentUser.id,
       memberName: currentUser.name,
-      memberAvatar: currentUser.avatar,
+      memberAvatar: currentUser.avatar?.startsWith('data:') ? undefined : currentUser.avatar,
       startDate: startDateStr,
       startTime: startTimeStr,
       endDate: todayStr,
@@ -5179,18 +5183,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       taskId,
       authorId: currentUser.id,
       authorName: currentUser.name,
-      authorAvatar: currentUser.avatar,
+      authorAvatar: currentUser.avatar?.startsWith('data:') ? '' : (currentUser.avatar || ''),
       content,
       createdAt: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) + ' اليوم',
       mentionedUserIds
     };
 
+    lastLocalMutationTimeRef.current = Date.now();
     setTasks(prev =>
       prev.map(t => {
         if (t.id === taskId) {
           return {
             ...t,
-            comments: [...(t.comments || []), newComment]
+            comments: [...(t.comments || []), newComment],
+            updatedAt: new Date().toISOString()
           };
         }
         return t;
@@ -5327,11 +5333,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return prev;
     });
 
-    // If avatar was updated, propagate to all tasks assigned to this user
-    if (updates.avatar) {
+    // Never duplicate base64 avatar images into every task (causes 5MB localStorage overflow); UI resolves avatars live from team[]
+    if (updates.avatar && !updates.avatar.startsWith('data:')) {
       setTasks(prev => {
         const updated = prev.map(t => (t.assignedToId === id || (id === 'user-islam' && (t.assignedToId === 'user-islam' || t.assignedToId === 'Islam')) ? { ...t, assigneeAvatar: updates.avatar } : t));
-        safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(updated));
+        safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(updated.map(t => stripHeavyAvatarDataFromTask(t))));
         return updated;
       });
     }
@@ -6441,7 +6447,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       seedInitialTeamIfEmpty(team);
       seedInitialMeetingsIfEmpty(meetings);
       seedInitialLeadsIfEmpty(leads);
-      seedInitialTasksIfEmpty(tasks);
+      if (tasks.some(t => !isDemoTaskId(t.id))) {
+        seedInitialTasksIfEmpty(tasks.filter(t => !isDemoTaskId(t.id)));
+      }
 
       unsubscribeDeletedLeads = onDeletedLeadsSnapshot(remoteDelIds => {
         if (Array.isArray(remoteDelIds) && remoteDelIds.length > 0) {
@@ -6502,12 +6510,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (remoteTasks.length > 0) {
             isSyncingFromServerRef.current = true;
             const localDeletedSet = new Set(deletedTasksRef.current.map(t => t.id));
-            setTasks(prev => {
-              const merged = mergeTasksListIntegrity(prev, remoteTasks, localDeletedSet);
-              tasksRef.current = merged;
-              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged));
-              return merged;
-            });
+            const cleanRemote = remoteTasks.filter(t => t && t.id && !isDemoTaskId(t.id) && !localDeletedSet.has(t.id));
+            if (cleanRemote.length > 0) {
+              setTasks(prev => {
+                const merged = mergeTasksListIntegrity(prev, cleanRemote, localDeletedSet);
+                tasksRef.current = merged;
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged.map(t => stripHeavyAvatarDataFromTask(t))));
+                return merged;
+              });
+            }
           }
         }
       });
@@ -6679,18 +6690,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
 
             if (Array.isArray(payload.tasks)) {
-              const cleanTasks = payload.tasks.filter((t: any) => !sseDeletedTaskIds.has(t.id));
+              const cleanTasks = payload.tasks.filter((t: any) => t && t.id && !sseDeletedTaskIds.has(t.id) && !isDemoTaskId(t.id));
+              const pendingUpsertIds = getPendingTaskUpsertIds();
               setTasks(prev => {
-                const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks, sseDeletedTaskIds);
-                if (JSON.stringify(prev) !== JSON.stringify(mergedTasks)) {
+                const reconciled = reconcileAuthoritativeTasks(prev, cleanTasks, sseDeletedTaskIds, pendingUpsertIds);
+                if (JSON.stringify(prev) !== JSON.stringify(reconciled)) {
                   isSyncingFromServerRef.current = true;
-                  tasksRef.current = mergedTasks;
-                  safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
-                  return mergedTasks;
+                  tasksRef.current = reconciled;
+                  safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(reconciled.map(t => stripHeavyAvatarDataFromTask(t))));
+                  return reconciled;
                 }
                 return prev;
               });
-            } else if (payload.task && payload.task.id) {
+            } else if (payload.task && payload.task.id && !isDemoTaskId(payload.task.id)) {
               // Fast atomic single-task live sync across all mobiles & PCs
               setTasks(prev => {
                 const mergedTasks = mergeTasksListIntegrity(prev, [payload.task], sseDeletedTaskIds);
@@ -7019,13 +7031,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (Array.isArray(serverData.tasks)) {
-            const cleanTasks = serverData.tasks.filter((t: any) => !serverDeletedSet.has(t.id));
+            const cleanTasks = serverData.tasks.filter((t: any) => t && t.id && !serverDeletedSet.has(t.id) && !isDemoTaskId(t.id));
+            const pendingUpsertIds = getPendingTaskUpsertIds();
             isSyncingFromServerRef.current = true;
             setTasks(prev => {
-              const merged = mergeTasksListIntegrity(prev, cleanTasks, serverDeletedSet);
-              tasksRef.current = merged;
-              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged));
-              return merged;
+              const reconciled = reconcileAuthoritativeTasks(prev, cleanTasks, serverDeletedSet, pendingUpsertIds);
+              tasksRef.current = reconciled;
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(reconciled.map(t => stripHeavyAvatarDataFromTask(t))));
+              return reconciled;
             });
           }
           if (Array.isArray(serverData.deletedTasks)) {
@@ -7171,9 +7184,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // Protection: regular employee accounts should never push full system wipes
+    // Protection: regular employee accounts and clients that never loaded authoritative server data must never push full wipes
     const isUserAdmin = currentUser.accessLevel === 'admin' || currentUser.accessLevel === 'manager' || currentUser.id === 'user-1';
     if (!isUserAdmin) return;
+    if (Date.now() - lastLocalMutationTimeRef.current > 5000) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -7210,10 +7224,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time polling & window focus listener to guarantee fresh tasks across all devices
   useEffect(() => {
-    const fetchFreshTasks = async () => {
+    let taskPollCount = 0;
+    const fetchFreshTasks = async (forceFull = false) => {
       await flushPendingTasksOutbox();
+      taskPollCount += 1;
+      const shouldForceFull = forceFull || taskPollCount % 10 === 1;
       try {
-        const sinceParam = lastTasksUpdatedAtRef.current
+        const sinceParam = !shouldForceFull && lastTasksUpdatedAtRef.current
           ? `&since=${encodeURIComponent(lastTasksUpdatedAtRef.current)}`
           : '';
         const res = await fetch('/api/tasks?_t=' + Date.now() + sinceParam, {
@@ -7231,14 +7248,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const serverDeletedSet = new Set<string>((serverData?.deletedTasks || []).map((t: any) => t.id));
 
           if (serverData && Array.isArray(serverData.tasks)) {
-            const cleanTasks = serverData.tasks.filter((t: any) => !serverDeletedSet.has(t.id));
+            const cleanTasks = serverData.tasks.filter((t: any) => t && t.id && !serverDeletedSet.has(t.id) && !isDemoTaskId(t.id));
+            const pendingUpsertIds = getPendingTaskUpsertIds();
             setTasks(prev => {
-              const mergedTasks = mergeTasksListIntegrity(prev, cleanTasks, serverDeletedSet);
-              if (JSON.stringify(prev) !== JSON.stringify(mergedTasks)) {
+              const reconciledTasks = reconcileAuthoritativeTasks(prev, cleanTasks, serverDeletedSet, pendingUpsertIds);
+              if (JSON.stringify(prev) !== JSON.stringify(reconciledTasks)) {
                 isSyncingFromServerRef.current = true;
-                tasksRef.current = mergedTasks;
-                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
-                return mergedTasks;
+                tasksRef.current = reconciledTasks;
+                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(reconciledTasks.map(t => stripHeavyAvatarDataFromTask(t))));
+                return reconciledTasks;
               }
               return prev;
             });
@@ -7392,29 +7410,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {}
     };
 
-    const runSyncTick = () => {
+    const runSyncTick = (forceFull = false) => {
       void fetchFreshAttendanceOnly();
-      void fetchFreshTasks();
+      void fetchFreshTasks(forceFull);
     };
 
+    const handleWakeSync = () => runSyncTick(true);
+
     // Run immediately on component mount
-    runSyncTick();
+    runSyncTick(true);
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      runSyncTick();
+      runSyncTick(false);
     }, 3000);
-    window.addEventListener('focus', runSyncTick);
-    window.addEventListener('online', runSyncTick);
-    window.addEventListener('pageshow', runSyncTick);
-    document.addEventListener('visibilitychange', runSyncTick);
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
+    window.addEventListener('pageshow', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', runSyncTick);
-      window.removeEventListener('online', runSyncTick);
-      window.removeEventListener('pageshow', runSyncTick);
-      document.removeEventListener('visibilitychange', runSyncTick);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
+      window.removeEventListener('pageshow', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
     };
   }, []);
 
