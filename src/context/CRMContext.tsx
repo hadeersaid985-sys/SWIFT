@@ -1236,17 +1236,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return INITIAL_REPORTS;
   });
 
-  // Load state from localStorage or fallback (excluding any deleted tasks)
+  // Load state from localStorage or fallback (excluding any deleted or demo tasks).
+  // Never wipe cached tasks blindly before verifying an authoritative server response.
   const [tasks, setTasks] = useState<Task[]>(() => {
     try {
-      const TASKS_SYNC_SCHEMA_KEY = 'swiftmynd_tasks_sync_schema_v2';
-      if (safeStorage.getItem(TASKS_SYNC_SCHEMA_KEY) !== '1') {
-        safeStorage.removeItem(`${LOCAL_STORAGE_PREFIX}tasks`);
-        safeStorage.removeItem(`${LOCAL_STORAGE_PREFIX}tasks_outbox_v1`);
-        safeStorage.setItem(TASKS_SYNC_SCHEMA_KEY, '1');
-        return [];
-      }
-
       const savedDeleted = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}deleted_tasks`);
       const deletedIds = new Set<string>();
       if (savedDeleted) {
@@ -7080,14 +7073,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const contentType = res.headers.get('content-type') || '';
           if (!contentType.includes('application/json')) {
             setServerSyncActive(false);
-            isInitialDataLoadedRef.current = true;
             return;
           }
           const serverData = await res.json();
           if (!isMounted) return;
           if (!serverData || typeof serverData !== 'object') {
             setServerSyncActive(false);
-            isInitialDataLoadedRef.current = true;
             return;
           }
 
@@ -7237,11 +7228,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isInitialDataLoadedRef.current = true;
         } else {
           setServerSyncActive(false);
-          isInitialDataLoadedRef.current = true;
         }
       } catch (err) {
         setServerSyncActive(false);
-        isInitialDataLoadedRef.current = true;
       }
     };
 
