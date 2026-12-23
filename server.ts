@@ -1761,6 +1761,7 @@ async function startServer() {
             msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
             msg.status = 'read';
             msg.readAt = msg.readAt || readAt;
+            msg.updatedAt = readAt;
             updatedIds.push(msg.id);
           }
         } else if (!msg.channelId) {
@@ -1775,6 +1776,7 @@ async function startServer() {
               msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
               msg.status = 'read';
               msg.readAt = msg.readAt || readAt;
+              msg.updatedAt = readAt;
               updatedIds.push(msg.id);
             }
           }
@@ -1783,6 +1785,7 @@ async function startServer() {
 
       if (updatedIds.length > 0) {
         current.chatMessages = messages;
+        current.chatUpdatedAt = readAt;
         saveData(current);
         console.log(`[SWIFTMYND] Chat messages marked read by "${readerId}" for target "${targetId}": ${updatedIds.length} messages`);
 

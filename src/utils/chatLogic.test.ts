@@ -2,7 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 import { isMessageReadByRecipient, getMessageReceiptState } from './chatSecurity';
-import { formatFileSize, formatAudioDuration, getFileCategory, getFileExtension } from './chatFiles';
+import {
+  formatFileSize,
+  formatAudioDuration,
+  getFileCategory,
+  getFileExtension,
+  buildScreenshotFileName,
+  extractPastedImageFiles
+} from './chatFiles';
 
 // Pure logic helper functions for Chat
 export function toggleMessageReaction(
@@ -258,4 +265,55 @@ test('formatAudioDuration formats voice note durations cleanly', () => {
   assert.equal(formatAudioDuration(65), '1:05');
   assert.equal(formatAudioDuration(125), '2:05');
 });
+
+test('buildScreenshotFileName creates timestamped filenames respecting image mime types', () => {
+  const fixedDate = new Date(2026, 11, 23, 8, 5, 9);
+  assert.equal(buildScreenshotFileName('image/png', fixedDate), 'screenshot-2026-12-23_08-05-09.png');
+  assert.equal(buildScreenshotFileName('image/jpeg', fixedDate), 'screenshot-2026-12-23_08-05-09.jpg');
+  assert.equal(buildScreenshotFileName('image/webp;charset=utf-8', fixedDate), 'screenshot-2026-12-23_08-05-09.webp');
+});
+
+test('extractPastedImageFiles extracts pasted screenshots, ignores text-only pastes, and falls back to files', () => {
+  const fixedDate = new Date(2026, 11, 23, 14, 30, 0);
+
+  // Text-only clipboard -> returns []
+  const textOnly = extractPastedImageFiles(
+    {
+      items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }],
+      files: []
+    },
+    fixedDate
+  );
+  assert.deepEqual(textOnly, []);
+
+  // Generic screenshot in items -> renamed cleanly
+  const pngFile = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' });
+  const fromItems = extractPastedImageFiles(
+    {
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+      files: [pngFile]
+    },
+    fixedDate
+  );
+  assert.equal(fromItems.length, 1);
+  assert.equal(fromItems[0].name, 'screenshot-2026-12-23_14-30-00.png');
+  assert.equal(fromItems[0].type, 'image/png');
+
+  // Named image in files fallback -> preserves original name
+  const namedJpg = new File([new Uint8Array([255, 216, 255])], 'design-mockup.jpg', { type: 'image/jpeg' });
+  const fromFiles = extractPastedImageFiles(
+    {
+      items: [],
+      files: [namedJpg]
+    },
+    fixedDate
+  );
+  assert.equal(fromFiles.length, 1);
+  assert.equal(fromFiles[0].name, 'design-mockup.jpg');
+
+  // Null/undefined safety
+  assert.deepEqual(extractPastedImageFiles(null), []);
+  assert.deepEqual(extractPastedImageFiles(undefined), []);
+});
+
 

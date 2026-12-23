@@ -855,27 +855,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     markAsRead(id, type);
   }, [markAsRead]);
 
-  // Auto-mark messages as read ONLY while user is actively on the Chat tab
+  // Auto-mark messages as read ONLY while user is actively viewing the Chat tab (not hidden in background)
   useEffect(() => {
     if (!currentUser || !activeChatId || activeTab !== 'chat') return;
     if (activeChatType === 'dm' && isSameUserId(activeChatId, currentUser.id)) return;
     const currentUserId = currentUser.id;
-    const hasUnread = messages.some(msg => {
-      if (isSameUserId(msg.senderId, currentUserId)) return false;
-      if (isSelfChatMessage(msg, channelsRef.current)) return false;
-      const isMatch =
-        activeChatType === 'dm'
-          ? !msg.channelId &&
-            isSameUserId(msg.senderId, activeChatId) &&
-            isSameUserId(msg.recipientId, currentUserId)
-          : msg.channelId === activeChatId;
-      if (!isMatch) return false;
-      const notReadByMe = !(Array.isArray(msg.readBy) && msg.readBy.some(id => isSameUserId(id, currentUserId)));
-      return notReadByMe;
-    });
 
-    if (hasUnread) {
-      markAsRead(activeChatId, activeChatType);
+    const markVisibleUnread = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const hasUnread = messages.some(msg => {
+        if (isSameUserId(msg.senderId, currentUserId)) return false;
+        if (isSelfChatMessage(msg, channelsRef.current)) return false;
+        const isMatch =
+          activeChatType === 'dm'
+            ? !msg.channelId &&
+              isSameUserId(msg.senderId, activeChatId) &&
+              isSameUserId(msg.recipientId, currentUserId)
+            : msg.channelId === activeChatId;
+        if (!isMatch) return false;
+        const notReadByMe = !(Array.isArray(msg.readBy) && msg.readBy.some(id => isSameUserId(id, currentUserId)));
+        return notReadByMe;
+      });
+
+      if (hasUnread) {
+        markAsRead(activeChatId, activeChatType);
+      }
+    };
+
+    markVisibleUnread();
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', markVisibleUnread);
+      return () => {
+        document.removeEventListener('visibilitychange', markVisibleUnread);
+      };
     }
   }, [currentUser, activeChatId, activeChatType, activeTab, messages, markAsRead]);
 

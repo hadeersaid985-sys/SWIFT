@@ -46,7 +46,8 @@ import {
   prepareAudioAttachment,
   getFileCategory,
   getFileCategoryMeta,
-  downloadChatAttachment
+  downloadChatAttachment,
+  extractPastedImageFiles
 } from '../../utils/chatFiles';
 import {
   CreateGroupModal,
@@ -508,6 +509,25 @@ export const TeamChatView: React.FC = () => {
     if (e.dataTransfer?.files?.length) {
       void processSelectedFiles(e.dataTransfer.files);
     }
+  };
+
+  // Clipboard image paste (Ctrl+V / Cmd+V screenshot or copied image)
+  const handleClipboardImagePaste = (e: React.ClipboardEvent, fromComposer = false) => {
+    if (adminSupervisorMode) return;
+    if (!fromComposer) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
+    }
+    const imageFiles = extractPastedImageFiles(e.clipboardData);
+    if (imageFiles.length === 0) return;
+
+    e.preventDefault();
+    if (editingMessage) {
+      setUploadError('لا يمكن لصق أو إرفاق صور أثناء تعديل نص رسالة موجودة');
+      return;
+    }
+    void processSelectedFiles(imageFiles);
   };
 
   const formatTime = (isoString: string) => {
@@ -1163,6 +1183,7 @@ export const TeamChatView: React.FC = () => {
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
+          onPaste={e => handleClipboardImagePaste(e, false)}
         >
           {/* Drag & Drop File Overlay */}
           {isDraggingFiles && (
@@ -1334,7 +1355,7 @@ export const TeamChatView: React.FC = () => {
                   <p className="text-xs text-slate-500 leading-relaxed">
                     {activeIsSelfChat
                       ? 'اكتب ملاحظاتك، روابطك، أو أرسل لنفسك ملفات وصوراً. هذه المحادثة سرية لك فقط ولا يراها أي شخص آخر.'
-                      : 'الرسالة غير المقروءة تظهر بصح واحدة (✓)، وعندما يشاهدها الطرف الآخر تتحول إلى 2 صح أزرق (✓✓). يمكنك أيضاً سحب وإفلات الملفات والصور هنا.'}
+                      : 'الرسالة غير المقروءة تظهر بصح واحدة (✓)، وعندما يشاهدها الطرف الآخر تتحول إلى 2 صح أزرق (✓✓). يمكنك رفع الصور والملفات، سحبها، أو لصق اسكرين شوت مباشرة (Ctrl+V).'}
                   </p>
                 </div>
               </div>
@@ -1505,6 +1526,7 @@ export const TeamChatView: React.FC = () => {
                                   }}
                                   aria-label={receipt.label}
                                   title={receipt.label}
+                                  data-receipt-state={isRead ? 'read' : 'sent'}
                                   className={`inline-flex items-center ${activeIsSelfChat ? '' : 'cursor-pointer hover:opacity-80'}`}
                                 >
                                   {isRead ? (
@@ -1690,13 +1712,21 @@ export const TeamChatView: React.FC = () => {
                   className="bg-white border border-slate-200 rounded-xl p-1.5 flex items-center gap-2 text-xs shrink-0 shadow-2xs"
                 >
                   {att.type === 'image' ? (
-                    <img src={att.url} alt={att.name} className="w-9 h-9 rounded-lg object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setLightboxAttachment({ url: att.url, name: att.name, size: att.size })}
+                      className="shrink-0 cursor-pointer rounded-lg overflow-hidden border border-slate-200"
+                      title="معاينة الصورة"
+                      aria-label={`معاينة ${att.name}`}
+                    >
+                      <img src={att.url} alt={att.name} className="w-14 h-14 object-cover" />
+                    </button>
                   ) : (
-                    <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                    <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
                       <FileText className="w-5 h-5" />
                     </div>
                   )}
-                  <div className="max-w-[130px]">
+                  <div className="max-w-[140px]">
                     <div className="font-bold text-slate-800 truncate">{att.name}</div>
                     <div className="text-[10px] text-slate-400">{att.size}</div>
                   </div>
@@ -1758,23 +1788,28 @@ export const TeamChatView: React.FC = () => {
 
           {/* Attachment Type Picker Popup */}
           {showAttachMenu && (
-            <div className="mx-3 mb-1 bg-white border border-slate-200 rounded-xl shadow-lg p-2 z-30 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold cursor-pointer"
-              >
-                <ImageIcon className="w-4 h-4" />
-                <span>صورة</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold cursor-pointer"
-              >
-                <FileText className="w-4 h-4" />
-                <span>مستند / ملف (PDF, Excel, Word, ZIP)</span>
-              </button>
+            <div className="mx-3 mb-1 bg-white border border-slate-200 rounded-xl shadow-lg p-2 z-30 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-bold cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  <span>رفع صورة</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>مستند / ملف (PDF, Excel, Word, ZIP)</span>
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500 font-semibold px-1.5">
+                أو الصق اسكرين شوت مباشرة (<span dir="ltr" className="font-mono font-bold text-slate-700">Ctrl+V</span>)
+              </span>
             </div>
           )}
 
@@ -1855,6 +1890,10 @@ export const TeamChatView: React.FC = () => {
                       value={inputText}
                       onChange={handleInputChange}
                       onKeyDown={handleKeyDown}
+                      onPaste={e => {
+                        e.stopPropagation();
+                        handleClipboardImagePaste(e, true);
+                      }}
                       className="flex-1 bg-transparent border-0 outline-none resize-none text-xs sm:text-sm py-2 px-1 max-h-32 text-slate-900 placeholder:text-slate-400"
                     />
                   </div>

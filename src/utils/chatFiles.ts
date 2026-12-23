@@ -260,6 +260,95 @@ export function downloadChatAttachment(att: ChatAttachment): void {
   }
 }
 
+export interface ClipboardLike {
+  items?: ArrayLike<{ kind?: string; type?: string; getAsFile?: () => File | null }>;
+  files?: ArrayLike<File>;
+}
+
+const MIME_TO_IMAGE_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+  'image/svg+xml': 'svg'
+};
+
+/**
+ * Generates a readable timestamped screenshot filename for pasted clipboard images.
+ */
+export function buildScreenshotFileName(mimeType = 'image/png', now: Date = new Date()): string {
+  const normalizedMime = String(mimeType || 'image/png').split(';')[0].trim().toLowerCase();
+  const ext = MIME_TO_IMAGE_EXT[normalizedMime] || 'png';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(
+    now.getHours()
+  )}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  return `screenshot-${stamp}.${ext}`;
+}
+
+function isGenericPastedImageName(name: string): boolean {
+  const trimmed = String(name || '').trim().toLowerCase();
+  return !trimmed || trimmed === 'image.png' || trimmed === 'image.jpg' || trimmed === 'image.jpeg' || trimmed === 'blob';
+}
+
+/**
+ * Extracts image File objects from a paste event's clipboardData (supports Windows Snipping Tool,
+ * macOS screenshots, mobile clipboard, and browser "Copy image"). Returns [] for text-only pastes
+ * so normal text pasting is untouched.
+ */
+export function extractPastedImageFiles(
+  clipboardData?: ClipboardLike | null,
+  now: Date = new Date()
+): File[] {
+  if (!clipboardData) return [];
+
+  const rawImages: File[] = [];
+
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (let i = 0; i < clipboardData.items.length; i++) {
+      const item = clipboardData.items[i];
+      if (!item || item.kind !== 'file') continue;
+      if (!String(item.type || '').toLowerCase().startsWith('image/')) continue;
+      const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+      if (file) rawImages.push(file);
+    }
+  }
+
+  if (rawImages.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (let i = 0; i < clipboardData.files.length; i++) {
+      const file = clipboardData.files[i];
+      if (file && String(file.type || '').toLowerCase().startsWith('image/')) {
+        rawImages.push(file);
+      }
+    }
+  }
+
+  if (rawImages.length === 0) return [];
+
+  return rawImages.map((file, idx) => {
+    const mime = String(file.type || 'image/png').split(';')[0].trim().toLowerCase();
+    const shouldRename = isGenericPastedImageName(file.name);
+    if (!shouldRename) return file;
+
+    const baseName = buildScreenshotFileName(mime, now);
+    const finalName =
+      rawImages.length > 1
+        ? baseName.replace(/(\.[^.]+)$/, `-${idx + 1}$1`)
+        : baseName;
+
+    try {
+      return new File([file], finalName, {
+        type: mime || 'image/png',
+        lastModified: file.lastModified || now.getTime()
+      });
+    } catch {
+      return file;
+    }
+  });
+}
+
 /**
  * Formats voice note duration in seconds as m:ss (e.g. 0:07, 1:42).
  */
