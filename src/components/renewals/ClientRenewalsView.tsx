@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { apiUrl } from '../../utils/apiConfig';
 import {
   Bell,
   Calendar,
@@ -736,7 +737,7 @@ export const ClientRenewalsView: React.FC = () => {
         portalEnabled: true
       });
       targetClient = { ...client, portalShareToken: newToken, portalEnabled: true };
-      fetch('/api/renewals', {
+      fetch(apiUrl('/api/renewals'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ renewal: targetClient })
@@ -5722,7 +5723,7 @@ export const ClientRenewalsView: React.FC = () => {
                     onClick={() => {
                       const nextEnabled = !isEnabled;
                       updateClientRenewal(liveClient.id, { portalEnabled: nextEnabled });
-                      fetch('/api/renewals', {
+                      fetch(apiUrl('/api/renewals'), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ renewal: { ...liveClient, portalEnabled: nextEnabled } })

@@ -1,0 +1,12 @@
+Options -Indexes
+
+<FilesMatch "(config\.php|config\.example\.php|schema\.sql|\.(json|sql|env|log|md))$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ index.php [QSA,L]
+</IfModule>

@@ -1,3 +1,4 @@
+import { apiUrl } from '../utils/apiConfig';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ChatMessage, ChatChannel, ChatAttachment } from '../types/crm';
 import { INITIAL_CHAT_CHANNELS } from '../data/chatData';
@@ -400,7 +401,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       for (const item of queue) {
         if (disposed) return;
         try {
-          const url = item.kind === 'message' ? '/api/chat' : '/api/chat/channels';
+          const url = apiUrl(item.kind === 'message' ? '/api/chat' : '/api/chat/channels');
           const body = item.kind === 'message' ? { message: item.data } : { channel: item.data };
           const res = await fetch(url, {
             method: 'POST',
@@ -432,7 +433,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (missingMessages.length === 0 && missingChannels.length === 0) return;
 
       try {
-        const res = await fetch('/api/chat/sync', {
+        const res = await fetch(apiUrl('/api/chat/sync'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -459,7 +460,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const fetchServerChat = async (isInitial = false) => {
       try {
-        const res = await fetch('/api/chat?_t=' + Date.now(), {
+        const res = await fetch(apiUrl('/api/chat?_t=' + Date.now()), {
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
         });
@@ -534,7 +535,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         eventSource = null;
       }
       try {
-        const es = new EventSource('/api/live-sync');
+        const es = new EventSource(apiUrl('/api/live-sync'));
         eventSource = es;
         es.onmessage = event => {
           try {
@@ -831,7 +832,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (toUpdate.length > 0 || effectiveType === 'channel' || effectiveType === 'dm') {
       const isChan = effectiveType === 'channel' || channelsRef.current.some(c => c.id === targetId);
-      fetch('/api/chat/read', {
+      fetch(apiUrl('/api/chat/read'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1046,7 +1047,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     enqueueOutboxItem({ kind: 'message', data: newMessage });
-    fetch('/api/chat', {
+    fetch(apiUrl('/api/chat'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: newMessage })
@@ -1085,7 +1086,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
 
     enqueueOutboxItem({ kind: 'message', data: updatedMsg });
-    fetch('/api/chat/edit', {
+    fetch(apiUrl('/api/chat/edit'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1155,7 +1156,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
 
-    fetch('/api/chat/reaction', {
+    fetch(apiUrl('/api/chat/reaction'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messageId, reactions: currentReactions })
@@ -1169,7 +1170,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     deletedMessageIdsRef.current.add(messageId);
     setMessages(prev => prev.filter(m => m.id !== messageId));
 
-    fetch('/api/chat/delete', {
+    fetch(apiUrl('/api/chat/delete'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messageId })
@@ -1185,7 +1186,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     deletedChannelIdsRef.current.delete(channel.id);
     setChannels(prev => mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, [channel], deletedChannelIdsRef.current));
     enqueueOutboxItem({ kind: 'channel', data: channel });
-    fetch('/api/chat/channels', {
+    fetch(apiUrl('/api/chat/channels'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel })
@@ -1347,7 +1348,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setActiveChatId('general');
       setActiveChatType('channel');
     }
-    fetch('/api/chat/channels/delete', {
+    fetch(apiUrl('/api/chat/channels/delete'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channelId })
@@ -1362,7 +1363,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .forEach(m => deletedMessageIdsRef.current.add(m.id));
     setMessages(prev => prev.filter(m => isSelfChatMessage(m, channelsRef.current)));
 
-    fetch('/api/chat/clear', {
+    fetch(apiUrl('/api/chat/clear'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
@@ -1389,13 +1390,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMessages(prev => prev.filter(m => !toDelete.some(d => d.id === m.id)));
 
     if (activeChatType === 'channel') {
-      fetch('/api/chat/clear', {
+      fetch(apiUrl('/api/chat/clear'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: activeChatId })
       }).catch(() => {});
     } else if (currentUser?.id) {
-      fetch('/api/chat/clear', {
+      fetch(apiUrl('/api/chat/clear'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ directPairKey: `${currentUser.id}__${activeChatId}` })

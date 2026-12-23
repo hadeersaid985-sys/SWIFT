@@ -1,0 +1,32 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # توجيه طلبات /api إلى PHP API
+  RewriteRule ^api/(.*)$ api/index.php [QSA,L]
+
+  # منع الوصول المباشر لملفات حساسة
+  RewriteRule ^(backup|storage)/ - [F,L]
+  RewriteRule (config\.php|config\.example\.php|schema\.sql|data-store\.json|latest-data\.json)$ - [F,L]
+
+  # إذا كان الملف أو المجلد موجوداً (assets, images, manifest, sw.js) اعرضه مباشرة
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # توجيه باقي مسارات الواجهة (SPA) إلى index.html
+  RewriteRule ^ index.html [L]
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+  <FilesMatch "^(index\.html|sw\.js)$">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </FilesMatch>
+</IfModule>

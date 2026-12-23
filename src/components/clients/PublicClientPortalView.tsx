@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { PublicClientPortalPayload } from '../../utils/crmPowerFeatures';
 import { SwiftMyndLogo } from '../common/SwiftMyndLogo';
+import { apiUrl } from '../../utils/apiConfig';
 
 interface PublicClientPortalViewProps {
   token: string;
@@ -29,7 +30,7 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/public/client-portal/${encodeURIComponent(token)}`, {
+      const res = await fetch(apiUrl(`/api/public/client-portal/${encodeURIComponent(token)}`), {
         cache: 'no-store'
       });
       if (!res.ok) {

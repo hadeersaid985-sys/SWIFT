@@ -1,4 +1,5 @@
 import type { ChatAttachment } from '../types/crm';
+import { apiUrl, resolveApiAssetUrl } from './apiConfig';
 
 export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB server upload limit
 export const INLINE_DATA_URL_MAX_BYTES = 320 * 1024; // 320 KB inline for Firestore 1MB safety
@@ -164,7 +165,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
         };
       }
       // If compressed image is still larger, upload to server
-      const res = await fetch('/api/chat/upload', {
+      const res = await fetch(apiUrl('/api/chat/upload'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -180,7 +181,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
           name: file.name,
           size: formatFileSize(data.sizeBytes || approxBytes),
           type: 'image',
-          url: data.url,
+          url: resolveApiAssetUrl(data.url),
           mimeType: data.mimeType || 'image/jpeg',
           fileSizeBytes: data.sizeBytes || approxBytes,
           storage: 'server'
@@ -217,7 +218,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
   }
 
   // 3. Larger files (up to 10MB) uploaded to Express backend storage
-  const res = await fetch('/api/chat/upload', {
+  const res = await fetch(apiUrl('/api/chat/upload'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -236,7 +237,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
     name: file.name,
     size: formatFileSize(data.sizeBytes || file.size),
     type: file.type.startsWith('image/') ? 'image' : 'file',
-    url: data.url,
+    url: resolveApiAssetUrl(data.url),
     mimeType: data.mimeType || file.type || 'application/octet-stream',
     fileSizeBytes: data.sizeBytes || file.size,
     storage: 'server'
@@ -249,7 +250,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
 export function downloadChatAttachment(att: ChatAttachment): void {
   try {
     const a = document.createElement('a');
-    a.href = att.url;
+    a.href = resolveApiAssetUrl(att.url);
     a.download = att.name || 'file';
     document.body.appendChild(a);
     a.click();
@@ -317,7 +318,7 @@ export async function prepareAudioAttachment(blob: Blob, durationSec: number): P
     };
   }
 
-  const res = await fetch('/api/chat/upload', {
+  const res = await fetch(apiUrl('/api/chat/upload'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -338,7 +339,7 @@ export async function prepareAudioAttachment(blob: Blob, durationSec: number): P
     name: fileName,
     size: formatFileSize(data.sizeBytes || blob.size),
     type: 'audio',
-    url: data.url,
+    url: resolveApiAssetUrl(data.url),
     mimeType: data.mimeType || rawMime,
     fileSizeBytes: data.sizeBytes || blob.size,
     durationSec: cleanDuration,
