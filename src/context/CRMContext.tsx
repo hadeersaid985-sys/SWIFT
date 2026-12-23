@@ -136,7 +136,11 @@ import {
   saveSeoConfigToFirestore,
   onSeoConfigSnapshot,
   saveSeoDailyReportToFirestore,
-  onSeoDailyReportsSnapshot
+  onSeoDailyReportsSnapshot,
+  getServerSyncMode,
+  setServerSyncActive,
+  subscribeServerSyncMode,
+  ServerSyncMode
 } from '../firebase';
 import { filterVisibleLeadsForUser, isUserSalesRole, mergeLeadsListIntegrity } from '../utils/salesLeadVisibility';
 import { resolveActiveTab, normalizeTabName } from '../utils/navigationState';
@@ -1235,6 +1239,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Load state from localStorage or fallback (excluding any deleted tasks)
   const [tasks, setTasks] = useState<Task[]>(() => {
     try {
+      const TASKS_SYNC_SCHEMA_KEY = 'swiftmynd_tasks_sync_schema_v2';
+      if (safeStorage.getItem(TASKS_SYNC_SCHEMA_KEY) !== '1') {
+        safeStorage.removeItem(`${LOCAL_STORAGE_PREFIX}tasks`);
+        safeStorage.removeItem(`${LOCAL_STORAGE_PREFIX}tasks_outbox_v1`);
+        safeStorage.setItem(TASKS_SYNC_SCHEMA_KEY, '1');
+        return [];
+      }
+
       const savedDeleted = safeStorage.getItem(`${LOCAL_STORAGE_PREFIX}deleted_tasks`);
       const deletedIds = new Set<string>();
       if (savedDeleted) {
@@ -1331,7 +1343,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   deletedTasksRef.current = deletedTasks;
   const lastTasksUpdatedAtRef = useRef<string>('');
   const lastAttendanceUpdatedAtRef = useRef<string>('');
+  const hasAuthoritativeServerSyncRef = useRef<boolean>(false);
   const TASKS_OUTBOX_KEY = `${LOCAL_STORAGE_PREFIX}tasks_outbox_v1`;
+  const MAX_OUTBOX_AGE_MS = 24 * 60 * 60 * 1000;
+
+  const persistCompactTasks = (list: Task[]) => {
+    safeStorage.setItem(
+      `${LOCAL_STORAGE_PREFIX}tasks`,
+      JSON.stringify(list.map(t => stripHeavyAvatarDataFromTask(t)))
+    );
+  };
 
   type TaskOutboxEntry =
     | { kind: 'upsert'; id: string; task: Task; notifications?: AppNotification[]; activity?: any; queuedAt: number }
@@ -1345,7 +1366,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const raw = safeStorage.getItem(TASKS_OUTBOX_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      const cutoff = Date.now() - MAX_OUTBOX_AGE_MS;
+      const fresh = parsed.filter((entry: TaskOutboxEntry) => {
+        if (!entry || !entry.id) return false;
+        if (entry.kind === 'upsert' && isDemoTaskId(entry.id)) return false;
+        if (typeof entry.queuedAt === 'number' && entry.queuedAt < cutoff) return false;
+        return true;
+      });
+      if (fresh.length !== parsed.length) {
+        if (fresh.length === 0) safeStorage.removeItem(TASKS_OUTBOX_KEY);
+        else safeStorage.setItem(TASKS_OUTBOX_KEY, JSON.stringify(fresh.slice(-100)));
+      }
+      return fresh;
     } catch {
       return [];
     }
@@ -1367,7 +1400,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getPendingTaskUpsertIds = (): Set<string> => {
     const ids = new Set<string>();
     readTasksOutbox().forEach(entry => {
-      if (entry.kind === 'upsert' && entry.id) ids.add(entry.id);
+      if (entry.kind === 'upsert' && entry.id && !isDemoTaskId(entry.id)) ids.add(entry.id);
     });
     return ids;
   };
@@ -4920,7 +4953,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
       tasksRef.current = next;
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
+      persistCompactTasks(next);
       return next;
     });
 
@@ -4964,7 +4997,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
       tasksRef.current = next;
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
+      persistCompactTasks(next);
       return next;
     });
 
@@ -5011,7 +5044,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTasks(prev => {
       const next = prev.map(t => (t.id === taskId ? updated : t));
       tasksRef.current = next;
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
+      persistCompactTasks(next);
       return next;
     });
 
@@ -5087,7 +5120,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTasks(prev => {
       const nextTasks = prev.map(task => (task.id === taskId ? updatedTask : task));
       tasksRef.current = nextTasks;
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(nextTasks));
+      persistCompactTasks(nextTasks);
       return nextTasks;
     });
 
@@ -5140,7 +5173,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTasks(prev => {
       const nextTasks = prev.map(task => (task.id === taskId ? updatedTask : task));
       tasksRef.current = nextTasks;
-      safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(nextTasks));
+      persistCompactTasks(nextTasks);
       return nextTasks;
     });
 
@@ -6394,9 +6427,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isSyncingFromServerRef = React.useRef(false);
   const lastLocalMutationTimeRef = React.useRef(0);
 
-  // Lightweight team-credentials sync via Firestore (needed even before login for password sync)
+  const [serverSyncMode, setServerSyncModeState] = useState<ServerSyncMode>(() => getServerSyncMode());
+
   useEffect(() => {
+    setServerSyncModeState(getServerSyncMode());
+    return subscribeServerSyncMode(nextMode => {
+      setServerSyncModeState(nextMode);
+    });
+  }, []);
+
+  // Real-time Firestore fallback (only attaches after authentication AND only when the Express server API is unavailable)
+  useEffect(() => {
+    if (!isAuthenticated || serverSyncMode !== 'fallback') return;
+
     let unsubscribeTeam: (() => void) | null = null;
+    let unsubscribeTasks: (() => void) | null = null;
+    let unsubscribeDeleted: (() => void) | null = null;
+    let unsubscribeNotifications: (() => void) | null = null;
+    let unsubscribeRenewals: (() => void) | null = null;
+    let unsubscribeAttendance: (() => void) | null = null;
+    let unsubscribeMeetings: (() => void) | null = null;
+    let unsubscribeLeads: (() => void) | null = null;
+    let unsubscribeDeletedLeads: (() => void) | null = null;
+    let unsubscribeSeoConfig: (() => void) | null = null;
+    let unsubscribeSeoReports: (() => void) | null = null;
+
     try {
       unsubscribeTeam = onTeamMembersSnapshot(remoteTeam => {
         if (Array.isArray(remoteTeam) && remoteTeam.length > 0) {
@@ -6418,38 +6473,6 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       });
-    } catch (err) {
-      console.warn('[Firebase] Team snapshot registration notice:', err);
-    }
-
-    return () => {
-      if (unsubscribeTeam) unsubscribeTeam();
-    };
-  }, []);
-
-  // Real-time bidirectional synchronization via Firebase Firestore (attached once authenticated to avoid saturating boot transport)
-  useEffect(() => {
-    if (!isAuthenticated) return;
-
-    let unsubscribeTasks: (() => void) | null = null;
-    let unsubscribeDeleted: (() => void) | null = null;
-    let unsubscribeNotifications: (() => void) | null = null;
-    let unsubscribeRenewals: (() => void) | null = null;
-    let unsubscribeAttendance: (() => void) | null = null;
-    let unsubscribeMeetings: (() => void) | null = null;
-    let unsubscribeLeads: (() => void) | null = null;
-    let unsubscribeDeletedLeads: (() => void) | null = null;
-    let unsubscribeSeoConfig: (() => void) | null = null;
-    let unsubscribeSeoReports: (() => void) | null = null;
-
-    try {
-      // One-time sentinel-guarded empty-collection seeding checks (uses limit(1) reads)
-      seedInitialTeamIfEmpty(team);
-      seedInitialMeetingsIfEmpty(meetings);
-      seedInitialLeadsIfEmpty(leads);
-      if (tasks.some(t => !isDemoTaskId(t.id))) {
-        seedInitialTasksIfEmpty(tasks.filter(t => !isDemoTaskId(t.id)));
-      }
 
       unsubscribeDeletedLeads = onDeletedLeadsSnapshot(remoteDelIds => {
         if (Array.isArray(remoteDelIds) && remoteDelIds.length > 0) {
@@ -6513,10 +6536,44 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const cleanRemote = remoteTasks.filter(t => t && t.id && !isDemoTaskId(t.id) && !localDeletedSet.has(t.id));
             if (cleanRemote.length > 0) {
               setTasks(prev => {
-                const merged = mergeTasksListIntegrity(prev, cleanRemote, localDeletedSet);
-                tasksRef.current = merged;
-                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(merged.map(t => stripHeavyAvatarDataFromTask(t))));
-                return merged;
+                // When the authoritative Node server API is active, do not allow stale Firestore snapshots
+                // to resurrect deleted/old tasks removed on the server.
+                if (hasAuthoritativeServerSyncRef.current) {
+                  const prevMap = new Map(prev.map(t => [t.id, t]));
+                  const serverSyncMs = lastTasksUpdatedAtRef.current
+                    ? new Date(lastTasksUpdatedAtRef.current).getTime()
+                    : 0;
+                  let changed = false;
+                  const next = prev.map(localTask => {
+                    const remoteMatch = cleanRemote.find(rt => rt.id === localTask.id);
+                    if (!remoteMatch) return localTask;
+                    const remoteMs = remoteMatch.updatedAt ? new Date(remoteMatch.updatedAt).getTime() : 0;
+                    const localMs = localTask.updatedAt ? new Date(localTask.updatedAt).getTime() : 0;
+                    if (remoteMs > localMs && remoteMs >= serverSyncMs) {
+                      changed = true;
+                      return mergeTaskIntegrity(localTask, remoteMatch);
+                    }
+                    return localTask;
+                  });
+                  // Only accept genuinely brand-new Firestore tasks created after the last server sync
+                  cleanRemote.forEach(remoteTask => {
+                    if (prevMap.has(remoteTask.id)) return;
+                    const remoteMs = remoteTask.updatedAt ? new Date(remoteTask.updatedAt).getTime() : 0;
+                    if (serverSyncMs > 0 && remoteMs > serverSyncMs) {
+                      changed = true;
+                      next.unshift(sanitizeTaskIntegrity(remoteTask));
+                    }
+                  });
+                  if (!changed) return prev;
+                  tasksRef.current = next;
+                  persistCompactTasks(next);
+                  return next;
+                }
+                const pendingUpsertIds = getPendingTaskUpsertIds();
+                const reconciled = reconcileAuthoritativeTasks(prev, cleanRemote, localDeletedSet, pendingUpsertIds);
+                tasksRef.current = reconciled;
+                persistCompactTasks(reconciled);
+                return reconciled;
               });
             }
           }
@@ -6583,6 +6640,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     return () => {
+      if (unsubscribeTeam) unsubscribeTeam();
       if (unsubscribeTasks) unsubscribeTasks();
       if (unsubscribeDeleted) unsubscribeDeleted();
       if (unsubscribeNotifications) unsubscribeNotifications();
@@ -6594,7 +6652,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (unsubscribeSeoConfig) unsubscribeSeoConfig();
       if (unsubscribeSeoReports) unsubscribeSeoReports();
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, serverSyncMode]);
 
   // Keep fresh refs for SSE live-sync handler to avoid stale closures
   const sseCurrentUserRef = useRef(currentUser);
@@ -6708,7 +6766,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const mergedTasks = mergeTasksListIntegrity(prev, [payload.task], sseDeletedTaskIds);
                 isSyncingFromServerRef.current = true;
                 tasksRef.current = mergedTasks;
-                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(mergedTasks));
+                persistCompactTasks(mergedTasks);
                 return mergedTasks;
               });
             } else if (sseDeletedTaskIds.size > 0) {
@@ -6718,7 +6776,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (next.length !== prev.length) {
                   isSyncingFromServerRef.current = true;
                   tasksRef.current = next;
-                  safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(next));
+                  persistCompactTasks(next);
                   return next;
                 }
                 return prev;
@@ -7019,9 +7077,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
         });
         if (res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (!contentType.includes('application/json')) {
+            setServerSyncActive(false);
+            isInitialDataLoadedRef.current = true;
+            return;
+          }
           const serverData = await res.json();
-          if (!isMounted || !serverData || typeof serverData !== 'object') return;
+          if (!isMounted) return;
+          if (!serverData || typeof serverData !== 'object') {
+            setServerSyncActive(false);
+            isInitialDataLoadedRef.current = true;
+            return;
+          }
 
+          setServerSyncActive(true);
           const serverDeletedSet = new Set<string>((serverData.deletedTasks || []).map((t: any) => t.id));
           if (serverData.tasksUpdatedAt || serverData.updatedAt) {
             lastTasksUpdatedAtRef.current = serverData.tasksUpdatedAt || serverData.updatedAt;
@@ -7031,13 +7101,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (Array.isArray(serverData.tasks)) {
+            hasAuthoritativeServerSyncRef.current = true;
             const cleanTasks = serverData.tasks.filter((t: any) => t && t.id && !serverDeletedSet.has(t.id) && !isDemoTaskId(t.id));
             const pendingUpsertIds = getPendingTaskUpsertIds();
             isSyncingFromServerRef.current = true;
             setTasks(prev => {
               const reconciled = reconcileAuthoritativeTasks(prev, cleanTasks, serverDeletedSet, pendingUpsertIds);
               tasksRef.current = reconciled;
-              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(reconciled.map(t => stripHeavyAvatarDataFromTask(t))));
+              persistCompactTasks(reconciled);
               return reconciled;
             });
           }
@@ -7164,8 +7235,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
           }
           isInitialDataLoadedRef.current = true;
+        } else {
+          setServerSyncActive(false);
+          isInitialDataLoadedRef.current = true;
         }
       } catch (err) {
+        setServerSyncActive(false);
         isInitialDataLoadedRef.current = true;
       }
     };
@@ -7239,6 +7314,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         if (res.ok) {
           const serverData = await res.json();
+          if (serverData && typeof serverData === 'object') {
+            setServerSyncActive(true);
+          }
           if (serverData?.tasksUpdatedAt || serverData?.updatedAt) {
             lastTasksUpdatedAtRef.current = serverData.tasksUpdatedAt || serverData.updatedAt;
           }
@@ -7248,6 +7326,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const serverDeletedSet = new Set<string>((serverData?.deletedTasks || []).map((t: any) => t.id));
 
           if (serverData && Array.isArray(serverData.tasks)) {
+            hasAuthoritativeServerSyncRef.current = true;
             const cleanTasks = serverData.tasks.filter((t: any) => t && t.id && !serverDeletedSet.has(t.id) && !isDemoTaskId(t.id));
             const pendingUpsertIds = getPendingTaskUpsertIds();
             setTasks(prev => {
@@ -7255,7 +7334,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (JSON.stringify(prev) !== JSON.stringify(reconciledTasks)) {
                 isSyncingFromServerRef.current = true;
                 tasksRef.current = reconciledTasks;
-                safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(reconciledTasks.map(t => stripHeavyAvatarDataFromTask(t))));
+                persistCompactTasks(reconciledTasks);
                 return reconciledTasks;
               }
               return prev;
@@ -7721,7 +7800,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (Array.isArray(data.tasks)) {
         setTasks(data.tasks);
-        safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}tasks`, JSON.stringify(data.tasks));
+        persistCompactTasks(data.tasks);
       }
       if (Array.isArray(data.leads)) {
         setLeads(data.leads);

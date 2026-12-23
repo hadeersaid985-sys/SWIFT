@@ -1158,6 +1158,9 @@ async function startServer() {
       if (!task || !task.id) {
         return res.status(400).json({ error: 'Task and Task ID are required' });
       }
+      if (isDemoTaskId(String(task.id))) {
+        return res.json({ success: true, ignoredDemoTask: true, taskId: task.id });
+      }
 
       const current = readCurrentData();
       const existingTasks: any[] = current.tasks || [];
@@ -2255,7 +2258,15 @@ async function startServer() {
         deletedLeadIds: Array.from(delLeadSet),
         attendanceRecords: mergedAttendance,
         meetings: mergedMeetings,
-        deletedTasks: Array.from(explicitDeletedSet).map(id => ({ id })),
+        deletedTasks: (() => {
+          const delMap = new Map<string, any>();
+          [...(Array.isArray(currentData.deletedTasks) ? currentData.deletedTasks : []), ...(Array.isArray(incoming.deletedTasks) ? incoming.deletedTasks : [])].forEach((dt: any) => {
+            if (!dt || !dt.id) return;
+            const existing = delMap.get(dt.id);
+            delMap.set(dt.id, existing ? { ...dt, ...existing } : dt);
+          });
+          return Array.from(delMap.values());
+        })(),
         deletedMarketingCardIds,
         deletedMarketingListIds,
         marketingBoards: mergedMarketingBoards,
@@ -2307,8 +2318,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        }
+      })
+    );
     app.get('*', (_req, res) => {
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

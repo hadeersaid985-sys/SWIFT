@@ -10,7 +10,9 @@ import {
   markChatMessagesReadInFirestore,
   saveChatChannelToFirestore,
   deleteChatChannelFromFirestore,
-  onChatChannelsSnapshot
+  onChatChannelsSnapshot,
+  getServerSyncMode,
+  subscribeServerSyncMode
 } from '../firebase';
 import {
   isSameUserId,
@@ -378,7 +380,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isPrimedRef.current = false;
     hasReceivedFirestoreMessagesRef.current = false;
 
-    purgeDemoChatMessagesFromFirestore();
     try {
       localStorage.removeItem('swiftmynd_team_chat_messages_v1');
     } catch {}
@@ -694,24 +695,52 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void fetchServerChat(false);
     }, 3000);
 
-    // Firestore real-time listeners (first snapshot primes notifiedIdsRef and backfills any messages missing on server)
-    const unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
-      if (disposed || !Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
-      const valid = remoteMessages.filter(m => m?.id && !isDemoMessage(m.id) && !deletedMessageIdsRef.current.has(m.id));
-      if (!hasReceivedFirestoreMessagesRef.current) {
-        hasReceivedFirestoreMessagesRef.current = true;
-        valid.forEach(m => notifiedIdsRef.current.add(m.id));
-      } else {
-        valid.forEach(m => maybeNotifyIncoming(m));
-      }
-      setMessages(prev => mergeSafeMessages(prev, valid));
-      void backfillMissingToServer(valid, [], serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
-    });
+    // Firestore real-time fallback listeners (only attached when Express server API is unavailable)
+    let unsubscribeMessages: (() => void) | null = null;
+    let unsubscribeChannels: (() => void) | null = null;
 
-    const unsubscribeChannels = onChatChannelsSnapshot(remoteChannels => {
-      if (disposed || !Array.isArray(remoteChannels) || remoteChannels.length === 0) return;
-      setChannels(prev => mergeSafeChannels(prev, remoteChannels));
-      void backfillMissingToServer([], remoteChannels, serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
+    const attachFallbackFirestoreChat = () => {
+      if (disposed || unsubscribeMessages || unsubscribeChannels) return;
+      unsubscribeMessages = onChatMessagesSnapshot(remoteMessages => {
+        if (disposed || !Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
+        const valid = remoteMessages.filter(m => m?.id && !isDemoMessage(m.id) && !deletedMessageIdsRef.current.has(m.id));
+        if (!hasReceivedFirestoreMessagesRef.current) {
+          hasReceivedFirestoreMessagesRef.current = true;
+          valid.forEach(m => notifiedIdsRef.current.add(m.id));
+        } else {
+          valid.forEach(m => maybeNotifyIncoming(m));
+        }
+        setMessages(prev => mergeSafeMessages(prev, valid));
+        void backfillMissingToServer(valid, [], serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
+      });
+
+      unsubscribeChannels = onChatChannelsSnapshot(remoteChannels => {
+        if (disposed || !Array.isArray(remoteChannels) || remoteChannels.length === 0) return;
+        setChannels(prev => mergeSafeChannels(prev, remoteChannels));
+        void backfillMissingToServer([], remoteChannels, serverKnownMsgIdsRef.current, serverKnownChIdsRef.current);
+      });
+    };
+
+    const detachFallbackFirestoreChat = () => {
+      if (typeof unsubscribeMessages === 'function') {
+        unsubscribeMessages();
+        unsubscribeMessages = null;
+      }
+      if (typeof unsubscribeChannels === 'function') {
+        unsubscribeChannels();
+        unsubscribeChannels = null;
+      }
+    };
+
+    if (getServerSyncMode() === 'fallback') {
+      attachFallbackFirestoreChat();
+    }
+    const unsubSyncMode = subscribeServerSyncMode(mode => {
+      if (mode === 'fallback') {
+        attachFallbackFirestoreChat();
+      } else if (mode === 'active') {
+        detachFallbackFirestoreChat();
+      }
     });
 
     return () => {
@@ -723,8 +752,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('online', handleWakeSync);
       window.removeEventListener('pageshow', handleWakeSync);
       document.removeEventListener('visibilitychange', handleWakeSync);
-      if (typeof unsubscribeMessages === 'function') unsubscribeMessages();
-      if (typeof unsubscribeChannels === 'function') unsubscribeChannels();
+      unsubSyncMode();
+      detachFallbackFirestoreChat();
     };
   }, [isAuthenticated, currentUser?.id, maybeNotifyIncoming, persistOutbox]);
 

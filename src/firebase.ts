@@ -60,16 +60,78 @@ export const db = createResilientFirestore();
 export const auth = getAuth(app);
 
 const safeLocalStorage = typeof window !== 'undefined' ? window.localStorage : null;
-const safeSessionStorage = typeof window !== 'undefined' ? window.sessionStorage : null;
 
 const FIRESTORE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 const CONNECTION_CHECK_TIMEOUT_MS = 6000;
 
+export type ServerSyncMode = 'unknown' | 'active' | 'fallback';
+
+let serverSyncMode: ServerSyncMode = 'unknown';
+const serverSyncModeListeners = new Set<(mode: ServerSyncMode) => void>();
 let isFirestorePaused = false;
 let onlineListenerRegistered = false;
 let loggedQuotaNotice = false;
 let loggedOfflineNotice = false;
+let loggedServerSyncNotice = false;
 const activeSnapshotUnsubscribers = new Set<() => void>();
+let connectionReadyPromise: Promise<boolean> = Promise.resolve(false);
+
+function notifyServerSyncModeListeners(): void {
+  serverSyncModeListeners.forEach(listener => {
+    try {
+      listener(serverSyncMode);
+    } catch {}
+  });
+}
+
+export function getServerSyncMode(): ServerSyncMode {
+  return serverSyncMode;
+}
+
+export function subscribeServerSyncMode(listener: (mode: ServerSyncMode) => void): () => void {
+  serverSyncModeListeners.add(listener);
+  return () => {
+    serverSyncModeListeners.delete(listener);
+  };
+}
+
+/**
+ * Coordinates Firestore fallback with the primary Express + SSE server sync.
+ * - When the Node server API is reachable (`active === true`), Firestore is kept
+ *   completely paused so zero daily read/write/update quota units are consumed.
+ * - Only when the server API is unavailable (`active === false`, e.g., static host)
+ *   does Firestore fallback initialize (still honoring localStorage quota cooldown).
+ */
+export function setServerSyncActive(active: boolean): void {
+  const nextMode: ServerSyncMode = active ? 'active' : 'fallback';
+  if (serverSyncMode === nextMode) return;
+  serverSyncMode = nextMode;
+
+  if (active) {
+    teardownActiveSnapshots();
+    if (!isFirestorePaused) {
+      isFirestorePaused = true;
+      void disableNetwork(db).catch(() => {});
+    }
+    if (!loggedServerSyncNotice) {
+      loggedServerSyncNotice = true;
+      console.info('[Sync] Live server API + SSE active; Firestore kept idle to preserve daily quota.');
+    }
+    connectionReadyPromise = Promise.resolve(false);
+  } else {
+    if (!isFirestoreCircuitOpen(safeLocalStorage)) {
+      isFirestorePaused = false;
+      void enableNetwork(db).catch(() => {});
+      connectionReadyPromise = testConnection();
+    } else {
+      isFirestorePaused = true;
+      void disableNetwork(db).catch(() => {});
+      connectionReadyPromise = Promise.resolve(false);
+    }
+  }
+
+  notifyServerSyncModeListeners();
+}
 
 function teardownActiveSnapshots(): void {
   activeSnapshotUnsubscribers.forEach(unsub => {
@@ -81,7 +143,7 @@ function teardownActiveSnapshots(): void {
 }
 
 function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string): void {
-  tripFirestoreCircuit(reason, safeSessionStorage);
+  tripFirestoreCircuit(reason, safeLocalStorage);
   teardownActiveSnapshots();
 
   if (!isFirestorePaused) {
@@ -104,9 +166,10 @@ function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string):
   if (reason === 'offline' && !onlineListenerRegistered && typeof window !== 'undefined') {
     onlineListenerRegistered = true;
     window.addEventListener('online', () => {
-      const state = getFirestoreCircuitState(safeSessionStorage);
+      if (serverSyncMode !== 'fallback') return;
+      const state = getFirestoreCircuitState(safeLocalStorage);
       if (state?.reason === 'quota') return;
-      clearFirestoreCircuit(safeSessionStorage);
+      clearFirestoreCircuit(safeLocalStorage);
       isFirestorePaused = false;
       loggedOfflineNotice = false;
       void enableNetwork(db).catch(() => {});
@@ -116,10 +179,11 @@ function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string):
 }
 
 function canUseFirestoreNow(): boolean {
+  if (serverSyncMode !== 'fallback') return false;
   if (isFirestorePaused) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-  if (isFirestoreCircuitOpen(safeSessionStorage)) {
-    const state = getFirestoreCircuitState(safeSessionStorage);
+  if (isFirestoreCircuitOpen(safeLocalStorage)) {
+    const state = getFirestoreCircuitState(safeLocalStorage);
     if (!isFirestorePaused) {
       isFirestorePaused = true;
       void disableNetwork(db).catch(() => {});
@@ -127,7 +191,7 @@ function canUseFirestoreNow(): boolean {
     if (state?.reason === 'quota' && !loggedQuotaNotice) {
       loggedQuotaNotice = true;
       console.warn(
-        `[Firebase] Firestore paused (quota cooldown active); using local & server sync fallback. ${FIRESTORE_CONSOLE_UPGRADE_URL}`
+        `[Firebase] Firestore paused until next Pacific midnight reset (quota cooldown active); using local & server sync fallback. ${FIRESTORE_CONSOLE_UPGRADE_URL}`
       );
     }
     return false;
@@ -203,8 +267,8 @@ export function handleFirestoreError(
   }
 }
 
-// Validate Connection to Firestore on boot before attaching listeners so quota/offline
-// states immediately pause the SDK instead of triggering 10s backend timeout errors.
+// Validate Connection to Firestore lazily (only when server sync API is unavailable)
+// so quota/offline states immediately pause the SDK instead of triggering 10s timeouts.
 async function testConnection(): Promise<boolean> {
   if (!canUseFirestoreNow()) {
     return false;
@@ -225,7 +289,7 @@ async function testConnection(): Promise<boolean> {
       pauseFirestoreNetwork('offline', 'boot check timed out');
       return false;
     }
-    clearFirestoreCircuit(safeSessionStorage);
+    clearFirestoreCircuit(safeLocalStorage);
     return true;
   } catch (error) {
     if (timeoutId) clearTimeout(timeoutId);
@@ -240,8 +304,6 @@ async function testConnection(): Promise<boolean> {
     return true;
   }
 }
-
-let connectionReadyPromise: Promise<boolean> = testConnection();
 
 // Collection references
 const TASKS_COLLECTION = 'tasks';

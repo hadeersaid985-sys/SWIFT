@@ -8,6 +8,7 @@ import {
   buildFirestoreErrorInfo,
   getFirestoreInitSettings,
   getFirestoreCircuitState,
+  getQuotaCooldownMs,
   isFirestoreCircuitOpen,
   tripFirestoreCircuit,
   clearFirestoreCircuit,
@@ -137,4 +138,17 @@ test('isQuotaExceededFirestoreError detects resource-exhausted and quota message
     isQuotaExceededFirestoreError({ code: 'permission-denied', message: 'Denied' }),
     false
   );
+});
+
+test('getQuotaCooldownMs stays paused until next Pacific midnight instead of 10 minutes', () => {
+  // 2026-12-23T00:49:00-08:00 (49 minutes past Pacific midnight, PST = UTC-8)
+  const shortlyAfterMidnight = Date.parse('2026-12-23T08:49:00Z');
+  const cooldownAfterMidnight = getQuotaCooldownMs(shortlyAfterMidnight);
+  const expectedAfterMidnightMs = (23 * 60 + 13) * 60 * 1000; // 23h 11m + 2m buffer
+  assert.equal(cooldownAfterMidnight, expectedAfterMidnightMs);
+
+  // 2026-12-23T23:55:00-08:00 (5 minutes before Pacific midnight -> clamped to 15m min)
+  const rightBeforeMidnight = Date.parse('2026-12-24T07:55:00Z');
+  const cooldownBeforeMidnight = getQuotaCooldownMs(rightBeforeMidnight);
+  assert.equal(cooldownBeforeMidnight, 15 * 60 * 1000);
 });

@@ -154,15 +154,46 @@ export function getFirestoreInitSettings(isBrowser: boolean): {
   };
 }
 
-export const FIRESTORE_CIRCUIT_STORAGE_KEY = 'swiftmynd_fs_circuit_state_v1';
-export const FIRESTORE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
-export const FIRESTORE_OFFLINE_COOLDOWN_MS = 2 * 60 * 1000;
+export const FIRESTORE_CIRCUIT_STORAGE_KEY = 'swiftmynd_fs_circuit_state_v2';
+export const FIRESTORE_QUOTA_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+export const FIRESTORE_OFFLINE_COOLDOWN_MS = 5 * 60 * 1000;
+const MIN_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000 + 2 * 60 * 1000;
 
 export type FirestoreCircuitReason = 'quota' | 'offline';
 
 export interface FirestoreCircuitState {
   reason: FirestoreCircuitReason;
   until: number;
+}
+
+/**
+ * Computes the cooldown duration until the next midnight Pacific (when Firestore
+ * daily free-tier quotas reset), clamped safely across DST transitions.
+ */
+export function getQuotaCooldownMs(now: number = Date.now()): number {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(new Date(now));
+    const hourRaw = Number(parts.find(p => p.type === 'hour')?.value ?? 'NaN');
+    const minute = Number(parts.find(p => p.type === 'minute')?.value ?? 'NaN');
+    const second = Number(parts.find(p => p.type === 'second')?.value ?? 'NaN');
+    if (Number.isFinite(hourRaw) && Number.isFinite(minute) && Number.isFinite(second)) {
+      const hour = hourRaw % 24;
+      const elapsedMs = (hour * 3600 + minute * 60 + second) * 1000;
+      const remainingMs = 24 * 60 * 60 * 1000 - elapsedMs + 2 * 60 * 1000;
+      return Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(MIN_QUOTA_COOLDOWN_MS, remainingMs));
+    }
+  } catch {
+    // Fallback when Intl timezone formatting is unavailable
+  }
+  return FIRESTORE_QUOTA_COOLDOWN_MS;
 }
 
 /**
@@ -211,7 +242,7 @@ export function tripFirestoreCircuit(
   now: number = Date.now()
 ): FirestoreCircuitState {
   const cooldownMs =
-    reason === 'quota' ? FIRESTORE_QUOTA_COOLDOWN_MS : FIRESTORE_OFFLINE_COOLDOWN_MS;
+    reason === 'quota' ? getQuotaCooldownMs(now) : FIRESTORE_OFFLINE_COOLDOWN_MS;
   const state: FirestoreCircuitState = {
     reason,
     until: now + cooldownMs,
