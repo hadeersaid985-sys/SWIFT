@@ -623,12 +623,16 @@ export function mergeChatMessages(
     if (!prev) {
       map.set(m.id, m);
     } else {
+      const senderId = prev.senderId || m.senderId;
       const mergedReadBy: string[] = [];
       [...(prev.readBy || []), ...(m.readBy || [])].forEach(id => {
         if (id && !mergedReadBy.some(existing => isSameUserId(existing, id))) {
           mergedReadBy.push(id);
         }
       });
+      if (senderId && !mergedReadBy.some(existing => isSameUserId(existing, senderId))) {
+        mergedReadBy.unshift(senderId);
+      }
       const mergedReadDetails = {
         ...(prev.readByDetails || {}),
         ...(m.readByDetails || {})
@@ -636,7 +640,8 @@ export function mergeChatMessages(
       const isRead =
         prev.status === 'read' ||
         m.status === 'read' ||
-        mergedReadBy.some(id => !isSameUserId(id, m.senderId));
+        Object.keys(mergedReadDetails).some(id => !isSameUserId(id, senderId)) ||
+        mergedReadBy.some(id => !isSameUserId(id, senderId));
 
       const prevEditTs = new Date(prev.editedAt || prev.updatedAt || 0).getTime();
       const nextEditTs = new Date(m.editedAt || m.updatedAt || 0).getTime();
@@ -655,6 +660,7 @@ export function mergeChatMessages(
 
       map.set(m.id, {
         ...baseWinner,
+        senderId: senderId || baseWinner.senderId,
         isEdited: anyEdited || undefined,
         editedAt: latestEditedAt,
         readBy: mergedReadBy,

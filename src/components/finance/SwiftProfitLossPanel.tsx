@@ -26,6 +26,7 @@ import {
   normalizeMonthKey
 } from '../../utils/swiftFinanceLogic';
 import { exportSwiftProfitLossToExcel } from '../../utils/excelExport';
+import { calculateCashSalesCommissionsForMonth } from '../../utils/swiftFinanceExtras';
 
 interface SwiftProfitLossPanelProps {
   team: TeamMember[];
@@ -116,7 +117,8 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
     const recurring = recurringObligations.filter(
       r => r.paidThisPeriod && r.lastPaidDate && normalizeMonthKey(r.lastPaidDate) === selectedMonth
     );
-    return { payments, expenses, payroll, recurring };
+    const commissions = calculateCashSalesCommissionsForMonth(clientFinancialContracts, selectedMonth);
+    return { payments, expenses, payroll, recurring, commissions };
   }, [clientFinancialContracts, companyExpenses, team, monthlyPayrolls, recurringObligations, selectedMonth]);
 
   const maxBarValue = useMemo(() => {
@@ -247,10 +249,10 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
             </div>
           </div>
           <div className="text-xl font-black text-rose-700 mt-2 font-mono">
-            -{(displayTotals.operatingExpenses + displayTotals.recurringExpenses).toLocaleString()} {currency}
+            -{(displayTotals.operatingExpenses + displayTotals.recurringExpenses + (displayTotals.salesCommissionsExpense || 0)).toLocaleString()} {currency}
           </div>
           <p className="text-[10px] text-slate-400 font-semibold mt-1">
-            تشغيل: {displayTotals.operatingExpenses.toLocaleString()} • التزامات: {displayTotals.recurringExpenses.toLocaleString()}
+            تشغيل: {displayTotals.operatingExpenses.toLocaleString()} • التزامات: {displayTotals.recurringExpenses.toLocaleString()} • عمولات: {(displayTotals.salesCommissionsExpense || 0).toLocaleString()}
           </p>
         </div>
 
@@ -366,13 +368,14 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
           </h3>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-right text-xs">
+          <table className="w-full min-w-[860px] text-right text-xs">
             <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200">
               <tr>
                 <th className="py-3 px-4">الشهر</th>
                 <th className="py-3 px-3">المقبوضات الفعلية</th>
                 <th className="py-3 px-3">موظفون نشطون</th>
                 <th className="py-3 px-3">إجمالي الرواتب</th>
+                <th className="py-3 px-3">عمولات السيلز</th>
                 <th className="py-3 px-3">مصروفات تشغيلية</th>
                 <th className="py-3 px-3">التزامات مدفوعة</th>
                 <th className="py-3 px-3">صافي الربح / الخسارة</th>
@@ -395,6 +398,9 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
                   <td className="py-3 px-3 font-bold text-slate-600">{row.activeEmployeesCount}</td>
                   <td className="py-3 px-3 font-mono text-slate-800">
                     {row.salariesExpense.toLocaleString()} {currency}
+                  </td>
+                  <td className="py-3 px-3 font-mono text-amber-700">
+                    {(row.salesCommissionsExpense || 0).toLocaleString()} {currency}
                   </td>
                   <td className="py-3 px-3 font-mono text-rose-700">
                     {row.operatingExpenses.toLocaleString()} {currency}
@@ -439,6 +445,7 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
                   </td>
                   <td className="py-3 px-3">—</td>
                   <td className="py-3 px-3 font-mono">{totals.salariesExpense.toLocaleString()} {currency}</td>
+                  <td className="py-3 px-3 font-mono text-amber-300">{(totals.salesCommissionsExpense || 0).toLocaleString()} {currency}</td>
                   <td className="py-3 px-3 font-mono text-rose-300">{totals.operatingExpenses.toLocaleString()} {currency}</td>
                   <td className="py-3 px-3 font-mono text-amber-300">{totals.recurringExpenses.toLocaleString()} {currency}</td>
                   <td className={`py-3 px-3 font-mono ${totals.netProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
@@ -548,6 +555,19 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
                     </div>
                     <span className="font-mono font-black text-amber-700 shrink-0">
                       -{(rec.paidAmountThisPeriod || rec.periodicAmount).toLocaleString()} {rec.currency || currency}
+                    </span>
+                  </div>
+                ))}
+                {selectedMonthDetails.commissions.items.map(comm => (
+                  <div key={`comm-${comm.paymentId}`} className="p-3 flex items-center justify-between gap-2 bg-amber-50/40">
+                    <div>
+                      <div className="font-bold text-slate-900">عمولة سيلز — {comm.salesOwnerName}</div>
+                      <div className="text-[10px] text-amber-800">
+                        {comm.paymentDate} • {comm.clientName} ({comm.ratePercent}% من {comm.paymentAmount.toLocaleString()})
+                      </div>
+                    </div>
+                    <span className="font-mono font-black text-amber-800 shrink-0">
+                      -{comm.commissionAmount.toLocaleString()} {comm.currency}
                     </span>
                   </div>
                 ))}

@@ -59,7 +59,8 @@ import {
   ViolationReviewStatus,
   CallLog,
   SeoExcelSheetTemplate,
-  SeoDailySheetEntry
+  SeoDailySheetEntry,
+  AdminAuditLogEntry
 } from '../types/crm';
 import {
   CURRENT_USER,
@@ -456,6 +457,10 @@ interface CRMContextType {
   addClientFinancialContract: (contract: Omit<ClientFinancialContract, 'id' | 'createdAt' | 'payments' | 'remainingBalance'>) => void;
   updateClientFinancialContract: (id: string, updates: Partial<ClientFinancialContract>) => void;
   deleteClientFinancialContract: (id: string) => void;
+
+  // سجل تعديلات الأدمن (للأدمن فقط)
+  adminAuditLogs: AdminAuditLogEntry[];
+  logAdminAudit: (entry: Omit<AdminAuditLogEntry, 'id' | 'timestamp' | 'actorId' | 'actorName'>) => void;
 
   // أفكار الماركيتنج وأفكاري المكتوبة
   marketingIdeas: MarketingIdea[];
@@ -1771,6 +1776,42 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
+  // سجل تعديلات الأدمن (للأدمن فقط)
+  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLogEntry[]>([]);
+
+  const logAdminAudit = (entry: Omit<AdminAuditLogEntry, 'id' | 'timestamp' | 'actorId' | 'actorName'>) => {
+    if (!isStrictAdminUser(currentUser)) return;
+    const optimistic: AdminAuditLogEntry = {
+      ...entry,
+      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      actorId: currentUser?.id || 'user-admin',
+      actorName: currentUser?.name || 'المدير العام'
+    };
+    setAdminAuditLogs(prev => [optimistic, ...prev].slice(0, 500));
+    try {
+      fetch(apiUrl('/api/audit-logs'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actorId: currentUser?.id,
+          actorName: currentUser?.name,
+          entry
+        })
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(res => {
+          if (res?.entry?.id) {
+            setAdminAuditLogs(prev => [
+              res.entry,
+              ...prev.filter(item => item.id !== optimistic.id && item.id !== res.entry.id)
+            ].slice(0, 500));
+          }
+        })
+        .catch(() => {});
+    } catch {}
+  };
+
   // Marketing Deleted Items Tracking (تتبع المحذوفات لضمان عدم عودتها نهائياً مع الريفرش)
   const [deletedMarketingCardIds, setDeletedMarketingCardIds] = useState<string[]>(() => {
     try {
@@ -2104,6 +2145,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }).catch(() => {});
     } catch {}
 
+    logAdminAudit({
+      category: 'salary',
+      action: 'تعديل راتب / بداية عمل موظف',
+      targetName: existing?.name || memberId,
+      beforeValue: `${(existing?.salary || 0).toLocaleString()} ${existing?.salaryCurrency || 'ج.م'} | بداية: ${existing?.joinedDate || '-'}`,
+      afterValue: `${(Number(salary) || 0).toLocaleString()} ${currency || 'ج.م'} | بداية: ${joinedDate || existing?.joinedDate || '-'}`,
+      summary: allowances !== undefined ? `البدلات: ${Number(allowances) || 0}` : undefined
+    });
     logActivity('team', 'تعديل بيانات الراتب وبداية العمل للموظف', `تم تحديث المرتب إلى ${(Number(salary) || 0).toLocaleString()} ${currency}`);
   };
 
@@ -2366,24 +2415,50 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCompanyExpenses(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}company_expenses`, JSON.stringify(next));
     syncFinanceToServer({ companyExpenses: next });
+    logAdminAudit({
+      category: 'expense',
+      action: newExp.expenseScope === 'client' ? 'إضافة مصروف مباشر لعميل' : 'إضافة مصروف تشغيلي عام',
+      targetName: newExp.clientName ? `${newExp.title} (${newExp.clientName})` : newExp.title,
+      afterValue: `${newExp.amount.toLocaleString()} ${newExp.currency} (${newExp.date})`,
+      summary: newExp.category
+    });
     logActivity('deal', 'إضافة مصروف تشغيلي للشركة', `${newExp.title}: ${newExp.amount.toLocaleString()} ${newExp.currency}`);
   };
 
   const updateCompanyExpense = (id: string, updates: Partial<CompanyExpense>) => {
     if (!isStrictAdminUser(currentUser)) return;
+    const prev = companyExpenses.find(e => e.id === id);
     const next = companyExpenses.map(e => (e.id === id ? { ...e, ...updates } : e));
     setCompanyExpenses(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}company_expenses`, JSON.stringify(next));
     syncFinanceToServer({ companyExpenses: next });
+    if (prev) {
+      logAdminAudit({
+        category: 'expense',
+        action: 'تعديل مصروف',
+        targetName: updates.title || prev.title,
+        beforeValue: `${prev.amount.toLocaleString()} ${prev.currency}`,
+        afterValue: `${(updates.amount ?? prev.amount).toLocaleString()} ${updates.currency || prev.currency}`
+      });
+    }
     logActivity('deal', 'تعديل مصروف تشغيلي', `تم تحديث بيانات المصروف`);
   };
 
   const deleteCompanyExpense = (id: string) => {
     if (!isStrictAdminUser(currentUser)) return;
+    const prev = companyExpenses.find(e => e.id === id);
     const next = companyExpenses.filter(e => e.id !== id);
     setCompanyExpenses(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}company_expenses`, JSON.stringify(next));
     syncFinanceToServer({ companyExpenses: next });
+    if (prev) {
+      logAdminAudit({
+        category: 'expense',
+        action: 'حذف مصروف',
+        targetName: prev.clientName ? `${prev.title} (${prev.clientName})` : prev.title,
+        beforeValue: `${prev.amount.toLocaleString()} ${prev.currency} (${prev.date})`
+      });
+    }
   };
 
   // Global Currency Switcher (تغيير العملة في المنظومة كاملة: مرتبات، مصروفات، أرباح، اشتراكات، صفقات)
@@ -2450,10 +2525,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMonthlyPayrolls(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}monthly_payrolls`, JSON.stringify(next));
     syncFinanceToServer({ monthlyPayrolls: next });
+    logAdminAudit({
+      category: 'salary',
+      action: 'حفظ/تحديث مسير راتب شهري',
+      targetName: `${payroll.memberName} (${payroll.month})`,
+      afterValue: `صافي: ${payroll.netPayable.toLocaleString()} ${payroll.salaryCurrency} | خصم غياب: ${payroll.absenceDeduction} | تأخير: ${payroll.delayDeduction}`,
+      summary: payroll.bonus ? `مكافأة: ${payroll.bonus}` : undefined
+    });
   };
 
   const markPayrollPaid = (id: string, paymentMethod = 'تحويل بنكي') => {
     if (!isStrictAdminUser(currentUser)) return;
+    const target = monthlyPayrolls.find(p => p.id === id);
     const next: MonthlyPayrollRecord[] = monthlyPayrolls.map(p =>
       p.id === id
         ? {
@@ -2467,6 +2550,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMonthlyPayrolls(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}monthly_payrolls`, JSON.stringify(next));
     syncFinanceToServer({ monthlyPayrolls: next });
+    if (target) {
+      logAdminAudit({
+        category: 'salary',
+        action: 'اعتماد صرف راتب',
+        targetName: `${target.memberName} (${target.month})`,
+        beforeValue: 'قيد الانتظار',
+        afterValue: `تم الصرف (${target.netPayable.toLocaleString()} ${target.salaryCurrency}) — ${paymentMethod}`
+      });
+    }
     confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
     logActivity('team', 'صرف راتب موظف بنجاح 💸', `تم اعتماد وصرف الراتب بطريقة (${paymentMethod})`);
   };
@@ -2594,12 +2686,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    logAdminAudit({
+      category: 'installment',
+      action: 'تسجيل دفعة مالية من عميل',
+      targetName: paymentData.clientName,
+      afterValue: `+${paymentData.amount.toLocaleString()} ${paymentData.currency} (${paymentData.paymentDate})`,
+      summary: paymentData.note || paymentData.paymentMethod
+    });
     confetti({ particleCount: 60, spread: 60, origin: { y: 0.6 } });
     logActivity('deal', 'تحصيل دفعة مالية من عميل 💵', `تم استلام ${paymentData.amount.toLocaleString()} ${paymentData.currency} من (${paymentData.clientName})`);
   };
 
   const deleteClientPayment = (contractId: string, paymentId: string) => {
     if (!isStrictAdminUser(currentUser)) return;
+    const targetContract = clientFinancialContracts.find(c => c.id === contractId);
+    const targetPayment = (targetContract?.payments || []).find(p => p.id === paymentId);
     const next = clientFinancialContracts.map(contract => {
       if (contract.id !== contractId) return contract;
       const payments = (contract.payments || []).filter(p => p.id !== paymentId);
@@ -2620,6 +2721,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    if (targetContract && targetPayment) {
+      logAdminAudit({
+        category: 'installment',
+        action: 'حذف دفعة مالية من عميل',
+        targetName: targetContract.clientName,
+        beforeValue: `${targetPayment.amount.toLocaleString()} ${targetPayment.currency} (${targetPayment.paymentDate})`,
+        afterValue: 'تم الحذف وإعادة حساب المتبقي'
+      });
+    }
     logActivity('deal', 'حذف دفعة مالية من عقد عميل', 'تم حذف الدفعة وإعادة احتساب رصيد العقد والأقساط');
   };
 
@@ -2672,6 +2782,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    const targetContract = clientFinancialContracts.find(c => c.id === contractId);
+    const targetInst = (targetContract?.installments || []).find(i => i.id === installmentId);
+    logAdminAudit({
+      category: 'installment',
+      action: 'سداد قسط عميل',
+      targetName: `${targetContract?.clientName || ''} — ${targetInst?.label || 'قسط'}`,
+      beforeValue: 'غير مدفوع',
+      afterValue: `مدفوع ${Number(paymentData.amount || 0).toLocaleString()} ${targetContract?.currency || 'ج.م'} بتاريخ ${paymentData.paymentDate}`,
+      summary: paymentData.paymentMethod
+    });
     confetti({ particleCount: 65, spread: 60, origin: { y: 0.6 } });
     logActivity('deal', 'سداد قسط عميل وتوثيق تاريخ الدفع ✅', 'تم تسجيل سداد القسط وتحديث جدول الأقساط');
   };
@@ -2708,6 +2828,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    const targetContract = clientFinancialContracts.find(c => c.id === contractId);
+    const targetInst = (targetContract?.installments || []).find(i => i.id === installmentId);
+    if (targetContract && targetInst) {
+      logAdminAudit({
+        category: 'installment',
+        action: 'تعديل بيانات قسط',
+        targetName: `${targetContract.clientName} — ${targetInst.label}`,
+        beforeValue: `${targetInst.amount.toLocaleString()} | استحقاق: ${targetInst.dueDate} | دفع: ${targetInst.paidDate || '-'}`,
+        afterValue: `${(updates.amount ?? targetInst.amount).toLocaleString()} | استحقاق: ${updates.dueDate || targetInst.dueDate} | دفع: ${updates.paidDate || targetInst.paidDate || '-'}`
+      });
+    }
   };
 
   const addClientFinancialContract = (contractData: Omit<ClientFinancialContract, 'id' | 'createdAt' | 'payments' | 'remainingBalance'>) => {
@@ -2777,11 +2908,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    logAdminAudit({
+      category: 'finance',
+      action: 'إنشاء ملف مالي / عقد عميل',
+      targetName: newContract.clientName,
+      afterValue: `قيمة العقد: ${newContract.contractTotalValue.toLocaleString()} ${newContract.currency} | مقدم: ${upfront.toLocaleString()}`,
+      summary: newContract.commissionRatePercent ? `عمولة سيلز ${newContract.commissionRatePercent}% لـ ${newContract.salesOwnerName || '-'}` : newContract.serviceTitle
+    });
     logActivity('deal', 'إنشاء عقد مالي جديد لعميل', `تم تسجيل عقد ${newContract.clientName} بقيمة ${newContract.contractTotalValue.toLocaleString()} ${newContract.currency}`);
   };
 
   const updateClientFinancialContract = (id: string, updates: Partial<ClientFinancialContract>) => {
     if (!isStrictAdminUser(currentUser)) return;
+    const prev = clientFinancialContracts.find(c => c.id === id);
     const next = clientFinancialContracts.map(c => {
       if (c.id === id) {
         return recalculateContractFinancials({ ...c, ...updates });
@@ -2791,14 +2930,34 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    if (prev) {
+      const commissionChanged =
+        updates.commissionRatePercent !== undefined || updates.salesOwnerId !== undefined;
+      logAdminAudit({
+        category: commissionChanged ? 'commission' : 'finance',
+        action: commissionChanged ? 'تعديل عمولة السيلز على عقد العميل' : 'تعديل عقد عميل مالي',
+        targetName: prev.clientName,
+        beforeValue: `قيمة: ${prev.contractTotalValue.toLocaleString()} | عمولة: ${prev.commissionRatePercent || 0}%`,
+        afterValue: `قيمة: ${(updates.contractTotalValue ?? prev.contractTotalValue).toLocaleString()} | عمولة: ${updates.commissionRatePercent ?? prev.commissionRatePercent ?? 0}%`
+      });
+    }
   };
 
   const deleteClientFinancialContract = (id: string) => {
     if (!isStrictAdminUser(currentUser)) return;
+    const prev = clientFinancialContracts.find(c => c.id === id);
     const next = clientFinancialContracts.filter(c => c.id !== id);
     setClientFinancialContracts(next);
     safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}client_contracts`, JSON.stringify(next));
     syncFinanceToServer({ clientFinancialContracts: next });
+    if (prev) {
+      logAdminAudit({
+        category: 'finance',
+        action: 'حذف عقد عميل مالي',
+        targetName: prev.clientName,
+        beforeValue: `${prev.contractTotalValue.toLocaleString()} ${prev.currency}`
+      });
+    }
   };
 
   // ==================== أفكار الماركيتنج وأفكاري المكتوبة ====================
@@ -4874,6 +5033,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if ('dueTime' in finalUpdates && finalUpdates.dueTime !== existing.dueTime) {
         finalUpdates.dueTime = existing.dueTime;
+      }
+    } else if (existing && isCurrentUserStrictAdmin) {
+      const startChanged = 'startDate' in finalUpdates && finalUpdates.startDate !== existing.startDate;
+      const dueChanged = 'dueDate' in finalUpdates && finalUpdates.dueDate !== existing.dueDate;
+      const timeChanged = 'dueTime' in finalUpdates && finalUpdates.dueTime !== existing.dueTime;
+      if (startChanged || dueChanged || timeChanged) {
+        logAdminAudit({
+          category: 'task_date',
+          action: 'تعديل مواعيد مهمة (بواسطة الأدمن)',
+          targetName: existing.title,
+          beforeValue: `بدء: ${existing.startDate || '-'} | تسليم: ${existing.dueDate || '-'} ${existing.dueTime || ''}`.trim(),
+          afterValue: `بدء: ${finalUpdates.startDate ?? existing.startDate ?? '-'} | تسليم: ${finalUpdates.dueDate ?? existing.dueDate ?? '-'} ${finalUpdates.dueTime ?? existing.dueTime ?? ''}`.trim()
+        });
       }
     }
 
@@ -7293,6 +7465,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               safeStorage.setItem('swiftmynd_financial_accounts', JSON.stringify(payload.financialAccounts));
             }
           }
+          if (payload.type === 'AUDIT_LOG_MUTATION' && isStrictAdminUser(currentUser)) {
+            if (Array.isArray(payload.adminAuditLogs)) {
+              setAdminAuditLogs(payload.adminAuditLogs);
+            } else if (payload.entry) {
+              setAdminAuditLogs(prev => [payload.entry, ...prev.filter(i => i.id !== payload.entry.id)].slice(0, 500));
+            }
+          }
         } catch {}
       };
         es.onerror = () => {
@@ -7524,6 +7703,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (Array.isArray(serverData.financialAccounts)) {
             safeStorage.setItem('swiftmynd_financial_accounts', JSON.stringify(serverData.financialAccounts));
+          }
+          if (Array.isArray(serverData.adminAuditLogs) && isStrictAdminUser(currentUser)) {
+            setAdminAuditLogs(serverData.adminAuditLogs);
           }
           isInitialDataLoadedRef.current = true;
         } else {
@@ -8406,6 +8588,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addClientFinancialContract,
         updateClientFinancialContract,
         deleteClientFinancialContract,
+        adminAuditLogs,
+        logAdminAudit,
         marketingIdeas,
         addMarketingIdea,
         updateMarketingIdea,

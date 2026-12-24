@@ -301,6 +301,7 @@ export const exportSwiftProfitLossToExcel = (
     salariesExpense: number;
     operatingExpenses: number;
     recurringExpenses: number;
+    salesCommissionsExpense?: number;
     totalCosts: number;
     netProfit: number;
     marginPercent: number;
@@ -311,6 +312,7 @@ export const exportSwiftProfitLossToExcel = (
     salariesExpense: number;
     operatingExpenses: number;
     recurringExpenses: number;
+    salesCommissionsExpense?: number;
     totalCosts: number;
     netProfit: number;
     marginPercent: number;
@@ -328,6 +330,7 @@ export const exportSwiftProfitLossToExcel = (
     [`المقبوضات الفعلية (${currency})`]: r.collectedRevenue,
     'الموظفون النشطون بالشهر': r.activeEmployeesCount,
     [`رواتب الفريق (${currency})`]: r.salariesExpense,
+    [`عمولات السيلز (${currency})`]: r.salesCommissionsExpense || 0,
     [`المصروفات التشغيلية (${currency})`]: r.operatingExpenses,
     [`الالتزامات المتكررة (${currency})`]: r.recurringExpenses,
     [`إجمالي التكاليف (${currency})`]: r.totalCosts,
@@ -342,6 +345,7 @@ export const exportSwiftProfitLossToExcel = (
     [`المقبوضات الفعلية (${currency})`]: totals.collectedRevenue,
     'الموظفون النشطون بالشهر': '-' as any,
     [`رواتب الفريق (${currency})`]: totals.salariesExpense,
+    [`عمولات السيلز (${currency})`]: totals.salesCommissionsExpense || 0,
     [`المصروفات التشغيلية (${currency})`]: totals.operatingExpenses,
     [`الالتزامات المتكررة (${currency})`]: totals.recurringExpenses,
     [`إجمالي التكاليف (${currency})`]: totals.totalCosts,

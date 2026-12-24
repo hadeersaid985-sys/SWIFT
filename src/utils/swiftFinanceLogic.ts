@@ -352,6 +352,7 @@ export interface SwiftProfitLossRow {
   collectedRevenue: number;
   activeEmployeesCount: number;
   salariesExpense: number;
+  salesCommissionsExpense: number;
   operatingExpenses: number;
   recurringExpenses: number;
   totalCosts: number;
@@ -365,6 +366,7 @@ export interface SwiftProfitLossRow {
 /**
  * Computes exact cash-basis Profit & Loss for Swift in a single month (YYYY-MM).
  * Salaries ONLY count employees who joined on or before that month.
+ * Sales commissions are strictly cash-basis on actual collected payments.
  */
 export function calculateSwiftProfitLossForMonth(params: {
   monthKey: string;
@@ -376,13 +378,19 @@ export function calculateSwiftProfitLossForMonth(params: {
 }): SwiftProfitLossRow {
   const monthKey = normalizeMonthKey(params.monthKey) || new Date().toISOString().slice(0, 7);
 
-  // 1. Actual collected revenue in this month (by paymentDate)
+  // 1. Actual collected revenue & cash-basis sales commissions in this month (by paymentDate)
   let collectedRevenue = 0;
+  let salesCommissionsExpense = 0;
   let paymentsCount = 0;
   (params.clientFinancialContracts || []).forEach(c => {
+    const rate = Math.max(0, Number(c.commissionRatePercent || 0));
     (c.payments || []).forEach(p => {
       if (normalizeMonthKey(p.paymentDate) === monthKey) {
-        collectedRevenue += Math.max(0, Number(p.amount || 0));
+        const amt = Math.max(0, Number(p.amount || 0));
+        collectedRevenue += amt;
+        if (rate > 0) {
+          salesCommissionsExpense += Math.round((amt * rate) / 100);
+        }
         paymentsCount++;
       }
     });
@@ -413,7 +421,7 @@ export function calculateSwiftProfitLossForMonth(params: {
     }
   });
 
-  const totalCosts = payroll.totalActiveNet + operatingExpenses + recurringExpenses;
+  const totalCosts = payroll.totalActiveNet + salesCommissionsExpense + operatingExpenses + recurringExpenses;
   const netProfit = collectedRevenue - totalCosts;
   const marginPercent = collectedRevenue > 0 ? Math.round((netProfit / collectedRevenue) * 1000) / 10 : 0;
   const status: SwiftProfitLossRow['status'] =
@@ -425,6 +433,7 @@ export function calculateSwiftProfitLossForMonth(params: {
     collectedRevenue,
     activeEmployeesCount: payroll.activeCount,
     salariesExpense: payroll.totalActiveNet,
+    salesCommissionsExpense,
     operatingExpenses,
     recurringExpenses,
     totalCosts,
@@ -498,9 +507,10 @@ export function buildSwiftProfitLossSeries(params: {
 
   const collectedRevenue = rows.reduce((s, r) => s + r.collectedRevenue, 0);
   const salariesExpense = rows.reduce((s, r) => s + r.salariesExpense, 0);
+  const salesCommissionsExpense = rows.reduce((s, r) => s + r.salesCommissionsExpense, 0);
   const operatingExpenses = rows.reduce((s, r) => s + r.operatingExpenses, 0);
   const recurringExpenses = rows.reduce((s, r) => s + r.recurringExpenses, 0);
-  const totalCosts = salariesExpense + operatingExpenses + recurringExpenses;
+  const totalCosts = salariesExpense + salesCommissionsExpense + operatingExpenses + recurringExpenses;
   const netProfit = collectedRevenue - totalCosts;
   const marginPercent = collectedRevenue > 0 ? Math.round((netProfit / collectedRevenue) * 1000) / 10 : 0;
   const status: SwiftProfitLossRow['status'] =
@@ -511,6 +521,7 @@ export function buildSwiftProfitLossSeries(params: {
     totals: {
       collectedRevenue,
       salariesExpense,
+      salesCommissionsExpense,
       operatingExpenses,
       recurringExpenses,
       totalCosts,

@@ -671,6 +671,9 @@ export interface CompanyExpense {
   category: 'تسويق وإعلانات' | 'سيرفرات وأدوات تقنية' | 'إيجار ومقر' | 'استشارات وقانونية' | 'أخرى';
   date: string;
   notes?: string;
+  expenseScope?: 'general' | 'client';
+  clientId?: string;
+  clientName?: string;
 }
 // Team Chat & Direct Messaging (دردشة وتواصل فريق العمل)
 export interface ChatAttachment {
@@ -830,9 +833,26 @@ export interface ClientFinancialContract {
   phone?: string;
   whatsappNumber?: string;
   notes?: string;
+  salesOwnerId?: string; // مسؤول المبيعات لحساب العمولة على المحصّل الفعلي
+  salesOwnerName?: string;
+  commissionRatePercent?: number; // نسبة عمولة السيلز % (تحسب على المدفوع فعلياً فقط)
   payments: ClientPaymentEntry[];
   createdAt: string;
   updatedAt?: string;
+}
+
+// سجل تعديلات الأدمن السري (Audit Log)
+export interface AdminAuditLogEntry {
+  id: string;
+  timestamp: string; // ISO string
+  actorId: string;
+  actorName: string;
+  category: 'finance' | 'salary' | 'installment' | 'task_date' | 'expense' | 'commission' | 'pin';
+  action: string;
+  targetName: string;
+  beforeValue?: string;
+  afterValue?: string;
+  summary?: string;
 }
 
 // ==================== نظام الحسابات والمالية المتقدم (Advanced Financial System) ====================

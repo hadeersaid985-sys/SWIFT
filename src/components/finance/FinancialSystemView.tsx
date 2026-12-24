@@ -45,7 +45,11 @@ import {
   FolderKanban,
   Lock,
   Save,
-  Users
+  Users,
+  BellRing,
+  History,
+  FolderOpen,
+  Percent
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { apiUrl } from '../../utils/apiConfig';
@@ -78,6 +82,15 @@ import {
 } from '../../utils/swiftFinanceLogic';
 import { SwiftProfitLossPanel } from './SwiftProfitLossPanel';
 import { ClientInstallmentsModal } from './ClientInstallmentsModal';
+import { FinancePinGate, lockFinanceVault } from './FinancePinGate';
+import { ClientFinancialFileModal } from './ClientFinancialFileModal';
+import { ClientProfitabilityPanel } from './ClientProfitabilityPanel';
+import { InstallmentAlertsPanel } from './InstallmentAlertsPanel';
+import { AdminAuditLogPanel } from './AdminAuditLogPanel';
+import {
+  getInstallmentAlerts,
+  computeAttendancePayrollAdjustment
+} from '../../utils/swiftFinanceExtras';
 import confetti from 'canvas-confetti';
 
 // Initial Accounts: الخزائن والبنوك
@@ -272,6 +285,7 @@ export const FinancialSystemView: React.FC = () => {
     clientRenewals,
     tasks,
     deals,
+    attendanceRecords,
     brandConfig,
     isManager,
     isStrictAdmin
@@ -279,8 +293,19 @@ export const FinancialSystemView: React.FC = () => {
 
   const currency = brandConfig?.systemCurrency || 'ج.م';
 
-  // Main Section Tabs (with dedicated Swift Profit & Loss tab)
-  type MainTab = 'overview' | 'profit_loss' | 'clients' | 'transactions' | 'payroll' | 'recurring' | 'treasury' | 'reports';
+  // Main Section Tabs (with dedicated Swift Profit & Loss, Alerts, Profitability, Audit Log tabs)
+  type MainTab =
+    | 'overview'
+    | 'profit_loss'
+    | 'alerts'
+    | 'profitability'
+    | 'clients'
+    | 'transactions'
+    | 'payroll'
+    | 'recurring'
+    | 'treasury'
+    | 'reports'
+    | 'audit';
   const [activeTab, setActiveTab] = useState<MainTab>('overview');
 
   // Filter & Search
@@ -378,7 +403,9 @@ export const FinancialSystemView: React.FC = () => {
   const [isNewContractModalOpen, setIsNewContractModalOpen] = useState(false);
   const [isNewObligationModalOpen, setIsNewObligationModalOpen] = useState(false);
   const [selectedContractIdForStatement, setSelectedContractIdForStatement] = useState<string | null>(null);
+  const [selectedContractForFile, setSelectedContractForFile] = useState<ClientFinancialContract | null>(null);
   const [selectedClientForPayment, setSelectedClientForPayment] = useState<ClientFinancialContract | null>(null);
+  const [payrollSyncNotice, setPayrollSyncNotice] = useState<string>('');
   const [selectedMemberForPayslip, setSelectedMemberForPayslip] = useState<TeamMember | null>(null);
   const [activeVoucherForPrint, setActiveVoucherForPrint] = useState<any | null>(null);
   const [showImportClientsPicker, setShowImportClientsPicker] = useState(false);
@@ -427,6 +454,9 @@ export const FinancialSystemView: React.FC = () => {
     referenceNumber: string;
     description: string;
     notes: string;
+    expenseScope: 'general' | 'client';
+    clientId: string;
+    clientName: string;
   }>({
     type: 'expense',
     category: 'إيجار ومقر',
@@ -440,7 +470,10 @@ export const FinancialSystemView: React.FC = () => {
     paymentMethod: 'نقدي',
     referenceNumber: '',
     description: '',
-    notes: ''
+    notes: '',
+    expenseScope: 'general',
+    clientId: '',
+    clientName: ''
   });
 
   // Client Payment Form
@@ -466,7 +499,10 @@ export const FinancialSystemView: React.FC = () => {
     paymentPlan: 'أقساط شهرية' as ClientFinancialContract['paymentPlan'],
     phone: '',
     whatsappNumber: '',
-    notes: ''
+    notes: '',
+    salesOwnerId: '',
+    salesOwnerName: '',
+    commissionRatePercent: 0
   });
 
   // New Recurring Obligation Form
@@ -735,6 +771,7 @@ export const FinancialSystemView: React.FC = () => {
       firstDueDate: newContractForm.nextPaymentDueDate
     });
 
+    const salesMember = team.find(m => m.id === newContractForm.salesOwnerId);
     addClientFinancialContract({
       clientId: 'client-' + Date.now(),
       clientName: newContractForm.clientName.trim(),
@@ -751,7 +788,10 @@ export const FinancialSystemView: React.FC = () => {
       paymentStatus: Number(newContractForm.totalPaidAmount) >= Number(newContractForm.contractTotalValue) ? 'خالص بالكامل' : 'متبقي مبالغ',
       phone: newContractForm.phone,
       whatsappNumber: newContractForm.whatsappNumber || newContractForm.phone,
-      notes: newContractForm.notes
+      notes: newContractForm.notes,
+      salesOwnerId: salesMember?.id || undefined,
+      salesOwnerName: salesMember?.name || undefined,
+      commissionRatePercent: Math.max(0, Number(newContractForm.commissionRatePercent) || 0)
     });
 
     setIsNewContractModalOpen(false);
@@ -773,7 +813,10 @@ export const FinancialSystemView: React.FC = () => {
       paymentPlan: 'أقساط شهرية',
       phone: client.phone || '',
       whatsappNumber: client.whatsappNumber || client.phone || '',
-      notes: client.notes || ''
+      notes: client.notes || '',
+      salesOwnerId: '',
+      salesOwnerName: '',
+      commissionRatePercent: 0
     });
     setShowImportClientsPicker(false);
     setIsNewContractModalOpen(true);
@@ -899,6 +942,11 @@ export const FinancialSystemView: React.FC = () => {
     }, 200);
   };
 
+  const installmentAlertsCount = useMemo(
+    () => (isStrictAdminUser(currentUser) ? getInstallmentAlerts(clientFinancialContracts || []).all.length : 0),
+    [currentUser, clientFinancialContracts]
+  );
+
   // STRICT ADMIN GUARD: Never render financial/payroll/profit-loss data for non-admins
   if (!isStrictAdminUser(currentUser)) {
     return (
@@ -914,7 +962,29 @@ export const FinancialSystemView: React.FC = () => {
     );
   }
 
+  // Auto-pull attendance absences & late minutes into monthlyPayrolls for selectedMonth
+  const handlePullAttendanceToPayroll = () => {
+    let updatedCount = 0;
+    team.forEach(member => {
+      const existing = monthlyPayrolls.find(
+        p => p.memberId === member.id && normalizeMonthKey(p.month) === selectedMonth
+      );
+      const computed = computeAttendancePayrollAdjustment({
+        member,
+        monthKey: selectedMonth,
+        attendanceRecords: attendanceRecords || [],
+        existingPayroll: existing,
+        currencyFallback: currency
+      });
+      saveMonthlyPayroll(computed);
+      updatedCount++;
+    });
+    setPayrollSyncNotice(`تم سحب الحضور والغياب والتأخيرات تلقائياً لـ ${updatedCount} موظف في ${formatMonthArabic(selectedMonth)} ✅`);
+    setTimeout(() => setPayrollSyncNotice(''), 6000);
+  };
+
   return (
+    <FinancePinGate title="الخزنة المالية والمرتبات (حماية برقم سري)">
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
       {/* ================= TOP HEADER ================= */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -937,6 +1007,16 @@ export const FinancialSystemView: React.FC = () => {
 
         {/* Global Action Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => lockFinanceVault()}
+            className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-2xs"
+            title="قفل الخزنة المالية والمرتبات فوراً"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>قفل الخزنة</span>
+          </button>
+
           <button
             onClick={() => setIsTransferModalOpen(true)}
             className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-2xs"
@@ -991,6 +1071,32 @@ export const FinancialSystemView: React.FC = () => {
         >
           <Scale className="w-4 h-4" />
           <span>مكسب وخسارة سويفت 🔒</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('alerts')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'alerts'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : installmentAlertsCount > 0
+              ? 'text-rose-700 bg-rose-50 hover:bg-rose-100'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <BellRing className="w-4 h-4" />
+          <span>تنبيهات الأقساط {installmentAlertsCount > 0 ? `(${installmentAlertsCount})` : ''}</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('profitability')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'profitability'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>ربحية العملاء</span>
         </button>
 
         <button
@@ -1064,6 +1170,18 @@ export const FinancialSystemView: React.FC = () => {
           <BookOpen className="w-4 h-4" />
           <span>07. الحسابات والتقارير المحاسبية</span>
         </button>
+
+        <button
+          onClick={() => setActiveTab('audit')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'audit'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+          }`}
+        >
+          <History className="w-4 h-4" />
+          <span>سجل التعديلات 🔒</span>
+        </button>
       </div>
 
       {/* ========================================================================= */}
@@ -1082,6 +1200,31 @@ export const FinancialSystemView: React.FC = () => {
           currency={currency}
         />
       )}
+
+      {/* TAB: INSTALLMENT DUE ALERTS */}
+      {activeTab === 'alerts' && (
+        <InstallmentAlertsPanel
+          contracts={clientFinancialContracts}
+          brandName={brandConfig?.brandName || 'سويفت مايند'}
+          currency={currency}
+          onOpenClientFile={c => setSelectedContractForFile(c)}
+        />
+      )}
+
+      {/* TAB: PER-CLIENT PROFITABILITY */}
+      {activeTab === 'profitability' && (
+        <ClientProfitabilityPanel
+          contracts={clientFinancialContracts}
+          tasks={tasks}
+          team={team}
+          companyExpenses={companyExpenses}
+          currency={currency}
+          onOpenClientFile={c => setSelectedContractForFile(c)}
+        />
+      )}
+
+      {/* TAB: ADMIN AUDIT LOG */}
+      {activeTab === 'audit' && <AdminAuditLogPanel />}
 
       {/* ========================================================================= */}
       {/* TAB 1: 01. FINANCIAL SUMMARY & DASHBOARD (الملخص المالي)                   */}
@@ -1533,6 +1676,16 @@ export const FinancialSystemView: React.FC = () => {
 
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1">
+                            {/* Open Full Client Financial File Modal */}
+                            <button
+                              onClick={() => setSelectedContractForFile(contract)}
+                              className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+                              title="الملف المالي الكامل للعميل (مدفوع بالتاريخ والمتبقي والمصروفات والربحية)"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              <span>الملف المالي</span>
+                            </button>
+
                             {/* Open Installments & Statement Modal */}
                             <button
                               onClick={() => setSelectedContractIdForStatement(contract.id)}
@@ -1752,8 +1905,22 @@ export const FinancialSystemView: React.FC = () => {
                   {monthlyPayrollSummary.totalActiveNet.toLocaleString()} {currency}
                 </strong>
               </div>
+              <button
+                type="button"
+                onClick={handlePullAttendanceToPayroll}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs"
+                title="يحسب خصومات الغياب غير بعذر ودقائق التأخير تلقائياً من سجل الحضور مع الحفاظ على المكافآت وحالة الصرف"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>سحب الحضور والغياب تلقائياً</span>
+              </button>
             </div>
           </div>
+          {payrollSyncNotice && (
+            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-black">
+              {payrollSyncNotice}
+            </div>
+          )}
 
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="overflow-x-auto -mx-1 sm:mx-0">
@@ -2351,7 +2518,14 @@ export const FinancialSystemView: React.FC = () => {
                     currency: newTransactionForm.currency,
                     category: newTransactionForm.category as any,
                     date: newTransactionForm.date,
-                    notes: newTransactionForm.notes
+                    notes: newTransactionForm.notes,
+                    expenseScope: newTransactionForm.expenseScope,
+                    ...(newTransactionForm.expenseScope === 'client' && newTransactionForm.clientName
+                      ? {
+                          clientId: newTransactionForm.clientId || undefined,
+                          clientName: newTransactionForm.clientName
+                        }
+                      : {})
                   });
                 }
                 confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
@@ -2400,6 +2574,61 @@ export const FinancialSystemView: React.FC = () => {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-800 font-semibold"
                 />
               </div>
+
+              {newTransactionForm.type === 'expense' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-indigo-50/50 border border-indigo-100 p-2.5 rounded-xl">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">نطاق المصروف</label>
+                    <select
+                      value={newTransactionForm.expenseScope}
+                      onChange={e =>
+                        setNewTransactionForm({
+                          ...newTransactionForm,
+                          expenseScope: e.target.value as 'general' | 'client',
+                          ...(e.target.value === 'general' ? { clientId: '', clientName: '' } : {})
+                        })
+                      }
+                      className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                    >
+                      <option value="general">مصروف تشغيلي عام للشركة</option>
+                      <option value="client">مصروف مباشر تابع لعميل محدد</option>
+                    </select>
+                  </div>
+                  {newTransactionForm.expenseScope === 'client' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">اختر العميل</label>
+                      <select
+                        value={newTransactionForm.clientId || newTransactionForm.clientName}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const fc = clientFinancialContracts.find(c => (c.clientId || c.id) === val || c.clientName === val);
+                          const ren = (clientRenewals || []).find(r => r.id === val || r.clientName === val);
+                          setNewTransactionForm({
+                            ...newTransactionForm,
+                            clientId: fc?.clientId || fc?.id || ren?.id || '',
+                            clientName: fc?.clientName || ren?.clientName || val
+                          });
+                        }}
+                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                      >
+                        <option value="">-- اختر العميل --</option>
+                        {clientFinancialContracts.map(c => (
+                          <option key={c.id} value={c.clientId || c.id}>
+                            {c.clientName} ({c.companyName})
+                          </option>
+                        ))}
+                        {(clientRenewals || [])
+                          .filter(r => !clientFinancialContracts.some(c => c.clientName === r.clientName))
+                          .map(r => (
+                            <option key={r.id} value={r.id}>
+                              {r.clientName} ({r.company})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2739,6 +2968,50 @@ export const FinancialSystemView: React.FC = () => {
                     <option value={6}>6 أقساط</option>
                     <option value={12}>12 قسط شهري</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 bg-amber-50/60 border border-amber-200/70 p-2.5 rounded-xl">
+                <div>
+                  <label className="block font-bold text-amber-900 mb-1 flex items-center gap-1">
+                    <Percent className="w-3 h-3" /> مسؤول السيلز (اختياري)
+                  </label>
+                  <select
+                    value={newContractForm.salesOwnerId}
+                    onChange={e => {
+                      const m = team.find(t => t.id === e.target.value);
+                      setNewContractForm({
+                        ...newContractForm,
+                        salesOwnerId: m?.id || '',
+                        salesOwnerName: m?.name || ''
+                      });
+                    }}
+                    className="w-full bg-white border border-amber-200 rounded-xl p-2 font-bold text-slate-800"
+                  >
+                    <option value="">بدون مسؤول مبيعات</option>
+                    {team.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-amber-900 mb-1">عمولة السيلز % (على المحصّل فقط)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={newContractForm.commissionRatePercent}
+                    onChange={e =>
+                      setNewContractForm({
+                        ...newContractForm,
+                        commissionRatePercent: Math.max(0, Number(e.target.value) || 0)
+                      })
+                    }
+                    className="w-full bg-white border border-amber-200 rounded-xl p-2 font-mono font-bold"
+                  />
                 </div>
               </div>
 
@@ -3238,7 +3511,10 @@ export const FinancialSystemView: React.FC = () => {
                   serviceTitle: editingContract.serviceTitle,
                   contractTotalValue: Number(editingContract.contractTotalValue) || 0,
                   phone: editingContract.phone,
-                  whatsappNumber: editingContract.whatsappNumber || editingContract.phone
+                  whatsappNumber: editingContract.whatsappNumber || editingContract.phone,
+                  salesOwnerId: editingContract.salesOwnerId || undefined,
+                  salesOwnerName: editingContract.salesOwnerName || undefined,
+                  commissionRatePercent: Math.max(0, Number(editingContract.commissionRatePercent) || 0)
                 });
                 setEditingContract(null);
               }}
@@ -3293,6 +3569,47 @@ export const FinancialSystemView: React.FC = () => {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-3 bg-amber-50/60 border border-amber-200/70 p-2.5 rounded-xl">
+                <div>
+                  <label className="block font-bold text-amber-900 mb-1">مسؤول السيلز</label>
+                  <select
+                    value={editingContract.salesOwnerId || ''}
+                    onChange={e => {
+                      const m = team.find(t => t.id === e.target.value);
+                      setEditingContract({
+                        ...editingContract,
+                        salesOwnerId: m?.id || undefined,
+                        salesOwnerName: m?.name || undefined
+                      });
+                    }}
+                    className="w-full bg-white border border-amber-200 rounded-xl p-2 font-bold"
+                  >
+                    <option value="">بدون</option>
+                    {team.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-amber-900 mb-1">العمولة % (على المحصّل)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={editingContract.commissionRatePercent ?? 0}
+                    onChange={e =>
+                      setEditingContract({
+                        ...editingContract,
+                        commissionRatePercent: Math.max(0, Number(e.target.value) || 0)
+                      })
+                    }
+                    className="w-full bg-white border border-amber-200 rounded-xl p-2 font-mono font-bold"
+                  />
+                </div>
+              </div>
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -3312,6 +3629,29 @@ export const FinancialSystemView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {selectedContractForFile && (
+        <ClientFinancialFileModal
+          contract={selectedContractForFile}
+          allContracts={clientFinancialContracts}
+          team={team}
+          tasks={tasks}
+          companyExpenses={companyExpenses}
+          currencyFallback={currency}
+          brandName={brandConfig?.brandName || 'سويفت مايند'}
+          receivedByName={currentUser?.name || 'المدير العام'}
+          onClose={() => setSelectedContractForFile(null)}
+          onCreateContract={addClientFinancialContract}
+          onUpdateContract={updateClientFinancialContract}
+          onRecordPayment={recordClientPayment}
+          onDeletePayment={deleteClientPayment}
+          onRecordInstallmentPayment={recordInstallmentPayment}
+          onUpdateInstallment={updateClientInstallment}
+          onAddExpense={addCompanyExpense}
+          onDeleteExpense={deleteCompanyExpense}
+        />
+      )}
     </div>
+    </FinancePinGate>
   );
 };

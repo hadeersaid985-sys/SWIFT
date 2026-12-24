@@ -1,0 +1,150 @@
+import React, { useMemo, useState } from 'react';
+import { BellRing, AlertTriangle, Clock, MessageCircle, FolderOpen, CheckCircle2 } from 'lucide-react';
+import { ClientFinancialContract } from '../../types/crm';
+import {
+  buildInstallmentWhatsAppUrl,
+  getInstallmentAlerts
+} from '../../utils/swiftFinanceExtras';
+
+interface InstallmentAlertsPanelProps {
+  contracts: ClientFinancialContract[];
+  brandName: string;
+  currency: string;
+  onOpenClientFile: (contract: ClientFinancialContract) => void;
+}
+
+export const InstallmentAlertsPanel: React.FC<InstallmentAlertsPanelProps> = ({
+  contracts,
+  brandName,
+  currency,
+  onOpenClientFile
+}) => {
+  const [daysAhead, setDaysAhead] = useState<number>(3);
+
+  const alertsData = useMemo(
+    () => getInstallmentAlerts(contracts, new Date().toISOString().split('T')[0], daysAhead),
+    [contracts, daysAhead]
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+            <BellRing className="w-4 h-4 text-amber-600" />
+            <span>تنبيهات الأقساط المتأخرة والمستحقة قريباً (للأدمن فقط 🔒)</span>
+          </h2>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            تذكير تلقائي قبل معاد القسط برسالة واتساب جاهزة وزر فتح الملف المالي لتسجيل السداد فوراً.
+          </p>
+        </div>
+        <select
+          value={daysAhead}
+          onChange={e => setDaysAhead(Number(e.target.value))}
+          className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800"
+        >
+          <option value={3}>خلال 3 أيام + المتأخر</option>
+          <option value={7}>خلال 7 أيام + المتأخر</option>
+          <option value={14}>خلال 14 يوم + المتأخر</option>
+          <option value={30}>خلال 30 يوم + المتأخر</option>
+        </select>
+      </div>
+
+      {/* Counts */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11px] font-bold text-rose-700">أقساط متأخرة عن معادها</div>
+            <div className="text-xl font-black text-rose-900 font-mono mt-0.5">
+              {alertsData.overdue.length} قسط
+            </div>
+          </div>
+          <AlertTriangle className="w-7 h-7 text-rose-500" />
+        </div>
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11px] font-bold text-amber-700">
+              مستحقة اليوم أو خلال {daysAhead} أيام
+            </div>
+            <div className="text-xl font-black text-amber-900 font-mono mt-0.5">
+              {alertsData.dueSoon.length} قسط
+            </div>
+          </div>
+          <Clock className="w-7 h-7 text-amber-500" />
+        </div>
+      </div>
+
+      {/* Alert List */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs divide-y divide-slate-100">
+        {alertsData.all.length === 0 ? (
+          <div className="p-8 text-center">
+            <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
+            <p className="text-sm font-black text-slate-800">لا توجد أقساط متأخرة أو قريبة الاستحقاق</p>
+            <p className="text-xs text-slate-500 mt-1">كل الأقساط ضمن النطاق المحدد منتظمة.</p>
+          </div>
+        ) : (
+          alertsData.all.map(item => {
+            const targetContract = contracts.find(c => c.id === item.contractId);
+            const waUrl = buildInstallmentWhatsAppUrl(item, brandName);
+            const isOverdue = item.severity === 'overdue';
+            return (
+              <div
+                key={item.id}
+                className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isOverdue ? 'bg-rose-50/40' : 'bg-amber-50/25'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-black text-slate-900">{item.clientName}</span>
+                    <span className="text-[11px] text-slate-500 font-bold">({item.serviceTitle})</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                        isOverdue ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {isOverdue
+                        ? `متأخر منذ ${Math.abs(item.daysDiff)} يوم`
+                        : item.daysDiff === 0
+                        ? 'مستحق اليوم'
+                        : `بعد ${item.daysDiff} يوم`}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-600 font-semibold">
+                    {item.label} • تاريخ الاستحقاق:{' '}
+                    <span className="font-mono font-bold text-slate-900">{item.dueDate}</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="font-mono font-black text-sm text-slate-900 ml-1">
+                    {item.amount.toLocaleString()} {item.currency || currency}
+                  </span>
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    تذكير واتساب
+                  </a>
+                  {targetContract && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenClientFile(targetContract)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      فتح الملف وسداد
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};

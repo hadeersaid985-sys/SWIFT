@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import {
   sanitizeTaskIntegrity,
   mergeTaskIntegrity,
@@ -551,11 +552,12 @@ async function startServer() {
     }
   }, 20000);
 
-  // Get full synchronized data
+  // Get full synchronized data (strip secret hashes and hide audit logs from non-privileged payloads)
   app.get('/api/data', (_req, res) => {
     try {
       const data = readCurrentData();
-      return res.json(data);
+      const { financePinHash: _hiddenPinHash, adminAuditLogs: _hiddenAuditLogs, ...safeData } = data || {};
+      return res.json(safeData);
     } catch (err: any) {
       console.error('Error in GET /api/data:', err);
       return res.status(500).json({ error: 'Failed to read data' });
@@ -1543,7 +1545,139 @@ async function startServer() {
     }
   });
 
-  // Upload a chat attachment (up to 10MB) for cross-device WhatsApp-style file sharing
+  const MAX_CHAT_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB limit
+  const CHAT_UPLOAD_TMP_DIR = path.join(CHAT_UPLOADS_DIR, '.chunks');
+  if (!fs.existsSync(CHAT_UPLOAD_TMP_DIR)) {
+    fs.mkdirSync(CHAT_UPLOAD_TMP_DIR, { recursive: true });
+  }
+
+  function cleanupStaleChatChunks() {
+    try {
+      const now = Date.now();
+      const maxAgeMs = 6 * 60 * 60 * 1000;
+      for (const entry of fs.readdirSync(CHAT_UPLOAD_TMP_DIR)) {
+        const full = path.join(CHAT_UPLOAD_TMP_DIR, entry);
+        const stat = fs.statSync(full);
+        if (stat.isFile() && now - stat.mtimeMs > maxAgeMs) {
+          fs.unlinkSync(full);
+        }
+      }
+    } catch {}
+  }
+  cleanupStaleChatChunks();
+
+  function buildSafeUploadFilename(origName: string): { safeName: string; safeOrigName: string } {
+    const rawExt = path.extname(String(origName)).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 12);
+    const safeName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${rawExt || '.bin'}`;
+    const safeOrigName = String(origName).replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').slice(0, 120);
+    return { safeName, safeOrigName };
+  }
+
+  // Streamed binary chunk upload endpoint (supports files up to 10 GB without base64 RAM bloat)
+  app.post(
+    '/api/chat/upload-chunk',
+    express.raw({ type: 'application/octet-stream', limit: '32mb' }),
+    (req, res) => {
+      try {
+        const uploadId = String(req.query.uploadId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{8,80}$/.test(uploadId)) {
+          return res.status(400).json({ error: 'Invalid uploadId' });
+        }
+        const chunkIndex = Number(req.query.chunkIndex);
+        const totalChunks = Number(req.query.totalChunks);
+        const offset = Number(req.query.offset);
+        const totalSize = Number(req.query.totalSize);
+        const origName = String(req.query.fileName || 'file.bin');
+        const mimeType = typeof req.query.mimeType === 'string' && req.query.mimeType.trim()
+          ? req.query.mimeType.trim().slice(0, 120)
+          : 'application/octet-stream';
+
+        if (
+          !Number.isInteger(chunkIndex) || chunkIndex < 0 ||
+          !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 4000 ||
+          chunkIndex >= totalChunks ||
+          !Number.isFinite(offset) || offset < 0 ||
+          !Number.isFinite(totalSize) || totalSize < 0
+        ) {
+          return res.status(400).json({ error: 'Invalid chunk metadata' });
+        }
+
+        if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
+          return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 جيجابايت)' });
+        }
+
+        const chunkBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (offset + chunkBuffer.length > MAX_CHAT_UPLOAD_BYTES) {
+          return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 جيجابايت)' });
+        }
+
+        const partPath = path.join(CHAT_UPLOAD_TMP_DIR, `${uploadId}.part`);
+        const isFirst = chunkIndex === 0;
+        const fd = fs.openSync(partPath, isFirst ? 'w' : (fs.existsSync(partPath) ? 'r+' : 'w'));
+        try {
+          fs.writeSync(fd, chunkBuffer, 0, chunkBuffer.length, offset);
+        } finally {
+          fs.closeSync(fd);
+        }
+
+        const stat = fs.statSync(partPath);
+        if (stat.size > MAX_CHAT_UPLOAD_BYTES) {
+          try { fs.unlinkSync(partPath); } catch {}
+          return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 جيجابايت)' });
+        }
+
+        if (chunkIndex < totalChunks - 1) {
+          return res.json({
+            success: true,
+            completed: false,
+            chunkIndex,
+            totalChunks,
+            receivedBytes: stat.size
+          });
+        }
+
+        const { safeName, safeOrigName } = buildSafeUploadFilename(origName);
+        const targetPath = path.join(CHAT_UPLOADS_DIR, safeName);
+        fs.renameSync(partPath, targetPath);
+        const finalSize = fs.statSync(targetPath).size;
+        const url = `/api/chat/uploads/${encodeURIComponent(safeName)}?name=${encodeURIComponent(safeOrigName)}`;
+
+        return res.json({
+          success: true,
+          completed: true,
+          url,
+          fileName: safeName,
+          sizeBytes: finalSize,
+          mimeType
+        });
+      } catch (err: any) {
+        console.error('Error in POST /api/chat/upload-chunk:', err);
+        const msg = err?.code === 'ENOSPC'
+          ? 'المساحة التخزينية على السيرفر غير كافية لإتمام رفع هذا الملف'
+          : 'Failed to upload file chunk';
+        return res.status(err?.code === 'ENOSPC' ? 507 : 500).json({ error: msg });
+      }
+    }
+  );
+
+  // Cleanup aborted partial chunk upload
+  app.delete('/api/chat/upload-chunk/:uploadId', (req, res) => {
+    try {
+      const uploadId = String(req.params.uploadId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(uploadId)) {
+        return res.status(400).json({ error: 'Invalid uploadId' });
+      }
+      const partPath = path.join(CHAT_UPLOAD_TMP_DIR, `${uploadId}.part`);
+      if (fs.existsSync(partPath)) {
+        fs.unlinkSync(partPath);
+      }
+      return res.json({ success: true });
+    } catch {
+      return res.status(500).json({ error: 'Failed to clean up chunk upload' });
+    }
+  });
+
+  // Upload a chat attachment (legacy JSON base64 endpoint for small files)
   app.post('/api/chat/upload', (req, res) => {
     try {
       const { fileName, mimeType, dataUrl } = req.body || {};
@@ -1552,17 +1686,13 @@ async function startServer() {
       }
       const base64Part = dataUrl.split(';base64,')[1] || '';
       const buffer = Buffer.from(base64Part, 'base64');
-      const MAX_BYTES = 10 * 1024 * 1024;
-      if (buffer.length > MAX_BYTES) {
-        return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 ميجابايت)' });
+      if (buffer.length > MAX_CHAT_UPLOAD_BYTES) {
+        return res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (10 جيجابايت)' });
       }
 
-      const rawExt = path.extname(String(fileName)).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 10);
-      const safeName = `${Date.now()}-${Math.random().toString(36).substring(2, 10)}${rawExt || '.bin'}`;
+      const { safeName, safeOrigName } = buildSafeUploadFilename(String(fileName));
       const targetPath = path.join(CHAT_UPLOADS_DIR, safeName);
       fs.writeFileSync(targetPath, buffer);
-
-      const safeOrigName = String(fileName).replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').slice(0, 120);
       const url = `/api/chat/uploads/${encodeURIComponent(safeName)}?name=${encodeURIComponent(safeOrigName)}`;
 
       return res.json({
@@ -1709,26 +1839,31 @@ async function startServer() {
         current.deletedChatMessageIds = current.deletedChatMessageIds.filter((id: string) => id !== message.id);
       }
 
-      // Avoid duplicates
+      // Avoid duplicates and NEVER let stale/retried messages overwrite readBy or status='read'
       const existingIdx = messages.findIndex((m: any) => m.id === message.id);
+      let savedMessage = message;
       if (existingIdx >= 0) {
-        messages[existingIdx] = { ...messages[existingIdx], ...message };
+        const mergedPair = mergeChatMessages([messages[existingIdx]], [message]);
+        savedMessage = mergedPair[0] || { ...messages[existingIdx], ...message };
+        if (isSelf) savedMessage.status = 'read';
+        messages[existingIdx] = savedMessage;
       } else {
-        messages.push(message);
+        messages.push(savedMessage);
       }
 
       current.chatMessages = messages;
       saveData(current);
-      console.log(`[SWIFTMYND] Chat message broadcast: "${message.senderName}" -> "${message.channelId || message.recipientId}"`);
 
-      // Broadcast immediately to all connected browsers in 0ms
+      console.log(`[SWIFTMYND] Chat message broadcast: "${savedMessage.senderName}" -> "${savedMessage.channelId || savedMessage.recipientId}"`);
+
+      // Broadcast the MERGED message immediately so read receipts never regress
       broadcastLiveSync({
         type: 'CHAT_MESSAGE',
-        message,
+        message: savedMessage,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, message });
+      return res.json({ success: true, message: savedMessage });
     } catch (err: any) {
       console.error('Error saving chat message:', err);
       return res.status(500).json({ error: 'Failed to save chat message' });
@@ -1738,48 +1873,54 @@ async function startServer() {
   // Mark chat messages as read by reader with instant SSE broadcast
   app.post('/api/chat/read', (req, res) => {
     try {
-      const { readerId, targetId, channelId } = req.body;
+      const { readerId, targetId, channelId, messageIds } = req.body || {};
       if (!readerId || !targetId) {
         return res.status(400).json({ error: 'readerId and targetId are required' });
       }
-
+      const explicitIds = Array.isArray(messageIds)
+        ? new Set(messageIds.filter((id: any) => typeof id === 'string'))
+        : null;
       const current = readCurrentData();
       const messages: any[] = current.chatMessages || [];
       const updatedIds: string[] = [];
       const readAt = new Date().toISOString();
 
       messages.forEach((msg: any) => {
+        if (!msg || !msg.id) return;
+        const matchedExplicit = explicitIds ? explicitIds.has(msg.id) : false;
+
         // Channel / Group message (must match the exact target channelId)
+        let matchesTarget = false;
         if (channelId || (msg.channelId && msg.channelId === targetId)) {
           const targetChan = channelId || targetId;
-          if (msg.channelId !== targetChan) return;
-          if (isSameUserId(msg.senderId, readerId)) return;
-          if (!Array.isArray(msg.readBy)) msg.readBy = [msg.senderId];
-          const alreadyRead = msg.readBy.some((u: string) => isSameUserId(u, readerId));
+          matchesTarget = msg.channelId === targetChan && !isSameUserId(msg.senderId, readerId);
+        } else if (!msg.channelId) {
+          // Direct 1-on-1 message: from target to reader
+          matchesTarget =
+            isSameUserId(msg.senderId, targetId) && isSameUserId(msg.recipientId, readerId);
+        }
+
+        if (!matchesTarget && !matchedExplicit) return;
+        if (isSameUserId(msg.senderId, readerId)) return;
+
+        if (!Array.isArray(msg.readBy)) {
+          msg.readBy = msg.senderId ? [msg.senderId] : [];
+        } else if (msg.senderId && !msg.readBy.some((u: string) => isSameUserId(u, msg.senderId))) {
+          msg.readBy.unshift(msg.senderId);
+        }
+
+        const alreadyRead = msg.readBy.some((u: string) => isSameUserId(u, readerId));
+        const needsStatusRepair = msg.status !== 'read';
+
+        if (!alreadyRead || needsStatusRepair) {
           if (!alreadyRead) {
             msg.readBy.push(readerId);
             msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
-            msg.status = 'read';
-            msg.readAt = msg.readAt || readAt;
-            msg.updatedAt = readAt;
-            updatedIds.push(msg.id);
           }
-        } else if (!msg.channelId) {
-          // Direct 1-on-1 message: from target to reader
-          const isFromTargetToReader =
-            isSameUserId(msg.senderId, targetId) && isSameUserId(msg.recipientId, readerId);
-          if (isFromTargetToReader) {
-            if (!Array.isArray(msg.readBy)) msg.readBy = [msg.senderId];
-            const alreadyRead = msg.readBy.some((u: string) => isSameUserId(u, readerId));
-            if (!alreadyRead) {
-              msg.readBy.push(readerId);
-              msg.readByDetails = { ...(msg.readByDetails || {}), [readerId]: readAt };
-              msg.status = 'read';
-              msg.readAt = msg.readAt || readAt;
-              msg.updatedAt = readAt;
-              updatedIds.push(msg.id);
-            }
-          }
+          msg.status = 'read';
+          msg.readAt = msg.readAt || readAt;
+          msg.updatedAt = readAt;
+          updatedIds.push(msg.id);
         }
       });
 
@@ -1787,6 +1928,7 @@ async function startServer() {
         current.chatMessages = messages;
         current.chatUpdatedAt = readAt;
         saveData(current);
+
         console.log(`[SWIFTMYND] Chat messages marked read by "${readerId}" for target "${targetId}": ${updatedIds.length} messages`);
 
         broadcastLiveSync({
@@ -2076,11 +2218,201 @@ async function startServer() {
   });
 
   const isStrictAdminActor = (teamList: any[], actorId?: string): boolean => {
-    if (!actorId) return true;
+    if (!actorId || typeof actorId !== 'string') return false;
     if (actorId === 'user-1' || actorId === 'user-admin') return true;
     const found = (teamList || []).find((m: any) => m && m.id === actorId);
     return Boolean(found && found.accessLevel === 'admin');
   };
+
+  // Explicit strict admin check requiring actorId (used on PIN & Audit Log routes)
+  const isExplicitStrictAdminActor = (teamList: any[], actorId?: string): boolean => {
+    if (!actorId || typeof actorId !== 'string') return false;
+    if (actorId === 'user-1' || actorId === 'user-admin') return true;
+    const found = (teamList || []).find((m: any) => m && m.id === actorId);
+    return Boolean(found && found.accessLevel === 'admin');
+  };
+
+  const hashFinancePin = (pin: string): string => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(pin, salt, 32).toString('hex');
+    return `${salt}:${derived}`;
+  };
+
+  const safeCompareStrings = (a: string, b: string): boolean => {
+    const bufA = Buffer.from(String(a), 'utf8');
+    const bufB = Buffer.from(String(b), 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  };
+
+  const verifyFinancePinValue = (pinInput: unknown, current: any): { valid: boolean; usingDefaultPin: boolean } => {
+    const pin = typeof pinInput === 'string' ? pinInput.trim() : '';
+    if (!pin) return { valid: false, usingDefaultPin: !current?.financePinHash };
+    const storedHash = typeof current?.financePinHash === 'string' ? current.financePinHash : '';
+    if (storedHash && storedHash.includes(':')) {
+      const [salt, keyHex] = storedHash.split(':');
+      if (!salt || !keyHex) return { valid: false, usingDefaultPin: false };
+      const derived = crypto.scryptSync(pin, salt, 32);
+      const expected = Buffer.from(keyHex, 'hex');
+      if (derived.length !== expected.length) return { valid: false, usingDefaultPin: false };
+      return { valid: crypto.timingSafeEqual(derived, expected), usingDefaultPin: false };
+    }
+    const fallbackPin = String(current?.brandConfig?.adminPin || '8899').trim();
+    return { valid: safeCompareStrings(pin, fallbackPin), usingDefaultPin: true };
+  };
+
+  const ALLOWED_AUDIT_CATEGORIES = new Set([
+    'finance',
+    'salary',
+    'installment',
+    'task_date',
+    'expense',
+    'commission',
+    'pin'
+  ]);
+
+  const appendAdminAuditLog = (
+    current: any,
+    entry: {
+      actorId: string;
+      actorName: string;
+      category: string;
+      action: string;
+      targetName: string;
+      beforeValue?: string;
+      afterValue?: string;
+      summary?: string;
+    }
+  ) => {
+    const list: any[] = Array.isArray(current.adminAuditLogs) ? current.adminAuditLogs : [];
+    const safeCat = ALLOWED_AUDIT_CATEGORIES.has(entry.category) ? entry.category : 'finance';
+    const newEntry = {
+      id: `audit-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: new Date().toISOString(),
+      actorId: String(entry.actorId).slice(0, 100),
+      actorName: String(entry.actorName || 'المدير العام').slice(0, 120),
+      category: safeCat,
+      action: String(entry.action || '').slice(0, 200),
+      targetName: String(entry.targetName || '').slice(0, 200),
+      ...(entry.beforeValue !== undefined ? { beforeValue: String(entry.beforeValue).slice(0, 300) } : {}),
+      ...(entry.afterValue !== undefined ? { afterValue: String(entry.afterValue).slice(0, 300) } : {}),
+      ...(entry.summary !== undefined ? { summary: String(entry.summary).slice(0, 400) } : {})
+    };
+    current.adminAuditLogs = [newEntry, ...list].slice(0, 500);
+    return newEntry;
+  };
+
+  // Verify Finance Vault PIN (strict Admin only)
+  app.post('/api/finance/pin/verify', (req, res) => {
+    try {
+      const { actorId, pin } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      const { valid, usingDefaultPin } = verifyFinancePinValue(pin, current);
+      if (!valid) {
+        return res.status(401).json({ ok: false, error: 'الرمز السري غير صحيح' });
+      }
+      return res.json({ ok: true, usingDefaultPin });
+    } catch (err) {
+      console.error('Error verifying finance PIN:', err);
+      return res.status(500).json({ error: 'Failed to verify PIN' });
+    }
+  });
+
+  // Update Finance Vault PIN (strict Admin only, stored as scrypt hash)
+  app.post('/api/finance/pin/update', (req, res) => {
+    try {
+      const { actorId, actorName, currentPin, newPin } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      const { valid } = verifyFinancePinValue(currentPin, current);
+      if (!valid) {
+        return res.status(401).json({ ok: false, error: 'الرمز السري الحالي غير صحيح' });
+      }
+      const cleanNew = typeof newPin === 'string' ? newPin.trim() : '';
+      if (cleanNew.length < 4 || cleanNew.length > 12) {
+        return res.status(400).json({ ok: false, error: 'الرمز الجديد يجب أن يكون بين 4 و 12 خانة' });
+      }
+      current.financePinHash = hashFinancePin(cleanNew);
+      const actorMember = (current.team || []).find((m: any) => m && m.id === actorId);
+      const logEntry = appendAdminAuditLog(current, {
+        actorId,
+        actorName: actorName || actorMember?.name || 'المدير العام',
+        category: 'pin',
+        action: 'تغيير الرقم السري للخزنة المالية',
+        targetName: 'قفل المالية والمرتبات',
+        summary: 'تم تحديث رمز الحماية الإضافي بنجاح وتشفيره على الخادم'
+      });
+      saveData(current);
+      broadcastLiveSync({
+        type: 'AUDIT_LOG_MUTATION',
+        entry: logEntry,
+        adminAuditLogs: current.adminAuditLogs,
+        updatedAt: current.updatedAt
+      });
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('Error updating finance PIN:', err);
+      return res.status(500).json({ error: 'Failed to update PIN' });
+    }
+  });
+
+  // Fetch Admin Audit Log (strict Admin only)
+  app.get('/api/audit-logs', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      return res.json({
+        logs: Array.isArray(current.adminAuditLogs) ? current.adminAuditLogs : []
+      });
+    } catch (err) {
+      console.error('Error fetching audit logs:', err);
+      return res.status(500).json({ error: 'Failed to fetch audit logs' });
+    }
+  });
+
+  // Append Admin Audit Log entry (strict Admin only)
+  app.post('/api/audit-logs', (req, res) => {
+    try {
+      const { actorId, actorName, entry } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      if (!entry || typeof entry !== 'object') {
+        return res.status(400).json({ error: 'entry is required' });
+      }
+      const actorMember = (current.team || []).find((m: any) => m && m.id === actorId);
+      const created = appendAdminAuditLog(current, {
+        actorId,
+        actorName: actorName || actorMember?.name || 'المدير العام',
+        category: String(entry.category || 'finance'),
+        action: String(entry.action || 'تعديل إداري'),
+        targetName: String(entry.targetName || '-'),
+        beforeValue: entry.beforeValue,
+        afterValue: entry.afterValue,
+        summary: entry.summary
+      });
+      saveData(current);
+      broadcastLiveSync({
+        type: 'AUDIT_LOG_MUTATION',
+        entry: created,
+        adminAuditLogs: current.adminAuditLogs,
+        updatedAt: current.updatedAt
+      });
+      return res.json({ success: true, entry: created });
+    } catch (err) {
+      console.error('Error saving audit log:', err);
+      return res.status(500).json({ error: 'Failed to save audit log' });
+    }
+  });
 
   // Persist Admin-only financial data (contracts, installments, payments, expenses, payrolls, recurring)
   app.post('/api/finance/sync', (req, res) => {
@@ -2376,6 +2708,8 @@ async function startServer() {
         chatChannels: mergedChatChannels,
         deletedChatMessageIds: Array.from(delChatMsgSet),
         deletedChatChannelIds: Array.from(delChatChSet),
+        financePinHash: currentData.financePinHash,
+        adminAuditLogs: Array.isArray(currentData.adminAuditLogs) ? currentData.adminAuditLogs : [],
         tasksUpdatedAt: nowVersion,
         attendanceUpdatedAt: nowVersion
       };

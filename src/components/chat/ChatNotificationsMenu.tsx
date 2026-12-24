@@ -72,7 +72,7 @@ export const ChatNotificationsMenu: React.FC = () => {
         {unreadCount > 0 && (
           <span
             data-testid="chat-notifications-badge"
-            className="min-w-4 h-4 px-1 bg-[#00a884] text-white rounded-full absolute -top-1 -right-1 text-[9px] font-black flex items-center justify-center shadow-2xs animate-pulse"
+            className="min-w-[18px] h-[18px] px-1 bg-[#25d366] text-white rounded-full absolute -top-1.5 -right-1.5 text-[10px] font-black tabular-nums flex items-center justify-center shadow-xs ring-2 ring-white"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>

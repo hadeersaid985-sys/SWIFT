@@ -355,12 +355,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                     title="دردشة وتواصل الفريق"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <MessagesSquare className="w-4 h-4 shrink-0 text-slate-300" />
+                      <div className="relative shrink-0">
+                        <MessagesSquare className="w-4 h-4 text-slate-300" />
+                        {isCollapsed && unreadChatCount > 0 && (
+                          <span className="min-w-4 h-4 px-1 bg-[#25d366] text-white rounded-full text-[9px] font-black tabular-nums absolute -top-2 -right-2 flex items-center justify-center ring-2 ring-[#1c2b48]">
+                            {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                          </span>
+                        )}
+                      </div>
                       {!isCollapsed && <span className="truncate">دردشة الفريق</span>}
                     </div>
                     {!isCollapsed && unreadChatCount > 0 && (
-                      <span className="text-[10px] bg-rose-600 text-white px-2 py-0.5 rounded-full font-bold font-mono animate-pulse">
-                        {unreadChatCount}
+                      <span className="min-w-5 h-5 px-1.5 bg-[#25d366] text-white rounded-full text-[10px] font-black tabular-nums flex items-center justify-center shadow-xs">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
                       </span>
                     )}
                   </button>
@@ -1194,12 +1201,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                 title="دردشة وتواصل الفريق"
               >
                 <div className="flex items-center gap-2.5">
-                  <MessagesSquare className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'chat' ? 'text-white' : 'text-[#9bb0cb]'}`} />
+                  <div className="relative shrink-0">
+                    <MessagesSquare className={`w-3.5 h-3.5 ${activeTab === 'chat' ? 'text-white' : 'text-[#9bb0cb]'}`} />
+                    {isCollapsed && unreadChatCount > 0 && (
+                      <span className="min-w-4 h-4 px-1 bg-[#25d366] text-white rounded-full text-[9px] font-black tabular-nums absolute -top-2 -right-2 flex items-center justify-center ring-2 ring-[#1c2b48]">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                      </span>
+                    )}
+                  </div>
                   {!isCollapsed && <span>دردشة الفريق</span>}
                 </div>
                 {!isCollapsed && unreadChatCount > 0 && (
-                  <span className="text-[10px] bg-rose-600 text-white px-1.5 py-0.2 rounded font-bold font-mono animate-pulse">
-                    {unreadChatCount}
+                  <span className="min-w-5 h-5 px-1.5 bg-[#25d366] text-white rounded-full text-[10px] font-black tabular-nums flex items-center justify-center shadow-xs">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
                   </span>
                 )}
               </button>

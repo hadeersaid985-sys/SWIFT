@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
-import { isMessageReadByRecipient, getMessageReceiptState } from './chatSecurity';
+import { isMessageReadByRecipient, getMessageReceiptState, mergeChatMessages } from './chatSecurity';
 import {
+  MAX_CHAT_FILE_BYTES,
+  CHAT_UPLOAD_CHUNK_BYTES,
   formatFileSize,
   formatAudioDuration,
   getFileCategory,
@@ -314,6 +316,56 @@ test('extractPastedImageFiles extracts pasted screenshots, ignores text-only pas
   // Null/undefined safety
   assert.deepEqual(extractPastedImageFiles(null), []);
   assert.deepEqual(extractPastedImageFiles(undefined), []);
+});
+
+test('chatFiles supports 10 GB limit, 8 MB chunks, and formats GB sizes cleanly', () => {
+  assert.equal(MAX_CHAT_FILE_BYTES, 10 * 1024 * 1024 * 1024);
+  assert.equal(CHAT_UPLOAD_CHUNK_BYTES, 8 * 1024 * 1024);
+  assert.equal(formatFileSize(1024 * 1024 * 1024), '1.00 GB');
+  assert.equal(formatFileSize(2.5 * 1024 * 1024 * 1024), '2.50 GB');
+  assert.equal(formatFileSize(MAX_CHAT_FILE_BYTES), '10.00 GB');
+});
+
+test('mergeChatMessages strictly prevents stale sent message from reverting blue double-check read receipt', () => {
+  const readMsg: ChatMessage = {
+    id: 'msg-receipt-lock-1',
+    senderId: 'user-1',
+    recipientId: 'user-amira',
+    senderName: 'Hadeer',
+    senderAvatar: '',
+    text: 'شوفي الملف',
+    timestamp: '2026-12-24T10:00:00.000Z',
+    status: 'read',
+    readBy: ['user-1', 'user-amira'],
+    readByDetails: { 'user-amira': '2026-12-24T10:01:00.000Z' },
+    readAt: '2026-12-24T10:01:00.000Z',
+    updatedAt: '2026-12-24T10:01:00.000Z'
+  };
+
+  // Stale retry from sender outbox with newer updatedAt/editedAt but old read state
+  const staleResend: ChatMessage = {
+    id: 'msg-receipt-lock-1',
+    senderId: 'user-1',
+    recipientId: 'user-amira',
+    senderName: 'Hadeer',
+    senderAvatar: '',
+    text: 'شوفي الملف (معدل)',
+    timestamp: '2026-12-24T10:00:00.000Z',
+    status: 'sent',
+    readBy: ['user-1'],
+    isEdited: true,
+    editedAt: '2026-12-24T10:02:00.000Z',
+    updatedAt: '2026-12-24T10:02:00.000Z'
+  };
+
+  const merged = mergeChatMessages([readMsg], [staleResend]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].text, 'شوفي الملف (معدل)');
+  assert.equal(merged[0].status, 'read');
+  assert.ok(merged[0].readBy?.includes('user-amira'));
+  assert.equal(merged[0].readAt, '2026-12-24T10:01:00.000Z');
+  assert.equal(merged[0].readByDetails?.['user-amira'], '2026-12-24T10:01:00.000Z');
+  assert.equal(isMessageReadByRecipient(merged[0], 'user-1'), true);
 });
 
 

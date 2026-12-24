@@ -149,7 +149,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
         message: sanitizeNotificationMessageForEmployee(n.message, false)
       }));
 
+  const { unreadCount: unreadChatCount } = useChat();
   const userUnreadCount = visibleNotifications.filter(n => !n.isRead).length;
+  const totalBadgeCount = userUnreadCount + unreadChatCount;
 
   const [topSearch, setTopSearch] = useState('');
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -260,8 +262,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
           title="القائمة الجانبية"
         >
           <Menu className="w-5 h-5" />
-          {userUnreadCount > 0 && (
-            <span className="w-2 h-2 rounded-full bg-rose-600 absolute top-1 right-1 ring-2 ring-white animate-pulse" />
+          {totalBadgeCount > 0 && (
+            <span
+              data-testid="mobile-menu-unread-badge"
+              className="min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black tabular-nums absolute -top-0.5 -right-0.5 flex items-center justify-center ring-2 ring-white shadow-xs"
+            >
+              {totalBadgeCount > 99 ? '99+' : totalBadgeCount}
+            </span>
           )}
         </button>
 
@@ -839,8 +846,11 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
           >
             <Bell className="w-4 h-4" />
             {userUnreadCount > 0 && (
-              <span className="min-w-4 h-4 px-1 bg-rose-600 text-white rounded-full absolute -top-1 -right-1 text-[9px] font-black flex items-center justify-center animate-pulse">
-                {userUnreadCount}
+              <span
+                data-testid="notifications-bell-badge"
+                className="min-w-[18px] h-[18px] px-1 bg-rose-600 text-white rounded-full absolute -top-1.5 -right-1.5 text-[10px] font-black tabular-nums flex items-center justify-center ring-2 ring-white shadow-xs"
+              >
+                {userUnreadCount > 99 ? '99+' : userUnreadCount}
               </span>
             )}
           </button>

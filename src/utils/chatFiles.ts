@@ -1,8 +1,10 @@
 import type { ChatAttachment } from '../types/crm';
 import { apiUrl, resolveApiAssetUrl } from './apiConfig';
 
-export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB server upload limit
+export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB server upload limit
+export const CHAT_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB binary chunk size (proxy- & RAM-safe)
 export const INLINE_DATA_URL_MAX_BYTES = 320 * 1024; // 320 KB inline for Firestore 1MB safety
+const IMAGE_CLIENT_COMPRESS_MAX_BYTES = 25 * 1024 * 1024; // Skip browser canvas compression for huge images > 25MB
 
 export type ChatFileCategory = 'image' | 'pdf' | 'sheet' | 'doc' | 'archive' | 'audio' | 'video' | 'other';
 
@@ -10,7 +12,8 @@ export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function getFileExtension(name: string): string {
@@ -133,18 +136,129 @@ function compressImageToDataUrl(file: File, maxDim = 1280, quality = 0.78): Prom
   });
 }
 
+function createUploadId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `up-${Date.now()}-${rand}`;
+}
+
+export interface ChunkUploadResult {
+  url: string;
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
 /**
- * Prepares a selected File into a ChatAttachment ready for real-time cross-device sync:
- * - Images are resized/compressed to keep Firestore & SSE lightning fast.
- * - Small files (<= 320KB) are stored inline as data URLs so they work everywhere.
- * - Larger files (up to 10MB) are uploaded to /api/chat/upload and referenced by URL.
+ * Streams a Blob/File to the Express server in fixed binary chunks (8 MB each) so multi-GB
+ * files never load fully into browser RAM or hit reverse-proxy / JSON body size caps.
  */
-export async function prepareChatAttachment(file: File): Promise<ChatAttachment> {
-  if (file.size > MAX_CHAT_FILE_BYTES) {
-    throw new Error(`حجم الملف "${file.name}" أكبر من الحد المسموح (10 ميجابايت)`);
+export async function uploadBlobInChunks(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  onProgress?: (percent: number) => void
+): Promise<ChunkUploadResult> {
+  if (blob.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error(`حجم الملف "${fileName}" أكبر من الحد المسموح (10 جيجابايت)`);
   }
 
-  const isImg = file.type.startsWith('image/') && file.type !== 'image/svg+xml' && file.type !== 'image/gif';
+  const uploadId = createUploadId();
+  const totalSize = blob.size;
+  const totalChunks = Math.max(1, Math.ceil(totalSize / CHAT_UPLOAD_CHUNK_BYTES));
+  const safeMime = mimeType || 'application/octet-stream';
+  let finalData: any = null;
+
+  try {
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CHAT_UPLOAD_CHUNK_BYTES;
+      const end = Math.min(totalSize, start + CHAT_UPLOAD_CHUNK_BYTES);
+      const chunk = blob.slice(start, end);
+
+      const query = new URLSearchParams({
+        uploadId,
+        chunkIndex: String(chunkIndex),
+        totalChunks: String(totalChunks),
+        offset: String(start),
+        totalSize: String(totalSize),
+        fileName,
+        mimeType: safeMime
+      });
+
+      let lastErr: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await fetch(apiUrl(`/api/chat/upload-chunk?${query.toString()}`), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: chunk
+          });
+          if (!res.ok) {
+            const payload = await res.json().catch(() => null);
+            const msg = payload?.error || (await res.text().catch(() => '')) || `فشل رفع الجزء ${chunkIndex + 1}`;
+            if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+              throw new Error(msg);
+            }
+            throw new Error(msg);
+          }
+          finalData = await res.json();
+          lastErr = null;
+          break;
+        } catch (err: any) {
+          lastErr = err instanceof Error ? err : new Error(String(err || 'Upload failed'));
+          if (attempt < 2) {
+            await new Promise(resolve => setTimeout(resolve, 600 * (attempt + 1)));
+          }
+        }
+      }
+
+      if (lastErr) {
+        throw lastErr;
+      }
+
+      if (onProgress) {
+        const pct = Math.min(100, Math.round((end / Math.max(1, totalSize)) * 100));
+        onProgress(pct);
+      }
+    }
+  } catch (err) {
+    // Best-effort cleanup of partial temp upload on server
+    fetch(apiUrl(`/api/chat/upload-chunk/${encodeURIComponent(uploadId)}`), {
+      method: 'DELETE'
+    }).catch(() => {});
+    throw err;
+  }
+
+  if (!finalData?.url) {
+    throw new Error(`فشل إتمام رفع الملف "${fileName}"`);
+  }
+
+  return {
+    url: finalData.url,
+    fileName: finalData.fileName || fileName,
+    sizeBytes: finalData.sizeBytes || totalSize,
+    mimeType: finalData.mimeType || safeMime
+  };
+}
+
+/**
+ * Prepares a selected File into a ChatAttachment ready for real-time cross-device sync:
+ * - Standard raster images (<= 25MB) are resized/compressed to keep sync lightning fast.
+ * - Small files (<= 320KB) are stored inline as data URLs so they work everywhere.
+ * - Larger files (up to 10GB) are streamed in 8MB binary chunks to /api/chat/upload-chunk.
+ */
+export async function prepareChatAttachment(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<ChatAttachment> {
+  if (file.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error(`حجم الملف "${file.name}" أكبر من الحد المسموح (10 جيجابايت)`);
+  }
+
+  const isImg =
+    file.type.startsWith('image/') &&
+    file.type !== 'image/svg+xml' &&
+    file.type !== 'image/gif' &&
+    file.size <= IMAGE_CLIENT_COMPRESS_MAX_BYTES;
   const id = `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
   // 1. Compress standard raster images client-side first
@@ -153,6 +267,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
       const compressed = await compressImageToDataUrl(file);
       const approxBytes = Math.round((compressed.length * 3) / 4);
       if (approxBytes <= INLINE_DATA_URL_MAX_BYTES) {
+        onProgress?.(100);
         return {
           id,
           name: file.name,
@@ -176,6 +291,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
       });
       if (res.ok) {
         const data = await res.json();
+        onProgress?.(100);
         return {
           id,
           name: file.name,
@@ -187,6 +303,7 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
           storage: 'server'
         };
       }
+      onProgress?.(100);
       return {
         id,
         name: file.name,
@@ -198,13 +315,14 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
         storage: 'inline'
       };
     } catch {
-      // Fallback below
+      // Fallback below to direct upload
     }
   }
 
-  // 2. Small files inline
-  const rawDataUrl = await readFileAsDataUrl(file);
+  // 2. Small files inline (<= 320KB)
   if (file.size <= INLINE_DATA_URL_MAX_BYTES) {
+    const rawDataUrl = await readFileAsDataUrl(file);
+    onProgress?.(100);
     return {
       id,
       name: file.name,
@@ -217,29 +335,21 @@ export async function prepareChatAttachment(file: File): Promise<ChatAttachment>
     };
   }
 
-  // 3. Larger files (up to 10MB) uploaded to Express backend storage
-  const res = await fetch(apiUrl('/api/chat/upload'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      dataUrl: rawDataUrl
-    })
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(errText || `فشل رفع الملف "${file.name}"`);
-  }
-  const data = await res.json();
+  // 3. Larger files (up to 10GB) streamed in 8MB binary chunks — never base64 in memory
+  const uploaded = await uploadBlobInChunks(
+    file,
+    file.name,
+    file.type || 'application/octet-stream',
+    onProgress
+  );
   return {
     id,
     name: file.name,
-    size: formatFileSize(data.sizeBytes || file.size),
+    size: formatFileSize(uploaded.sizeBytes || file.size),
     type: file.type.startsWith('image/') ? 'image' : 'file',
-    url: resolveApiAssetUrl(data.url),
-    mimeType: data.mimeType || file.type || 'application/octet-stream',
-    fileSizeBytes: data.sizeBytes || file.size,
+    url: resolveApiAssetUrl(uploaded.url),
+    mimeType: uploaded.mimeType || file.type || 'application/octet-stream',
+    fileSizeBytes: uploaded.sizeBytes || file.size,
     storage: 'server'
   };
 }
@@ -363,11 +473,15 @@ export function formatAudioDuration(seconds: number): string {
 /**
  * Prepares a recorded audio Blob into a cross-device ChatAttachment:
  * - Small clips (<= 320KB) stored inline as data URLs so they sync seamlessly everywhere.
- * - Larger clips (up to 10MB) uploaded to /api/chat/upload.
+ * - Larger clips (up to 10GB) streamed in binary chunks to /api/chat/upload-chunk.
  */
-export async function prepareAudioAttachment(blob: Blob, durationSec: number): Promise<ChatAttachment> {
+export async function prepareAudioAttachment(
+  blob: Blob,
+  durationSec: number,
+  onProgress?: (percent: number) => void
+): Promise<ChatAttachment> {
   if (blob.size > MAX_CHAT_FILE_BYTES) {
-    throw new Error('حجم الرسالة الصوتية أكبر من الحد المسموح (10 ميجابايت)');
+    throw new Error('حجم الرسالة الصوتية أكبر من الحد المسموح (10 جيجابايت)');
   }
 
   const rawMime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
@@ -386,14 +500,14 @@ export async function prepareAudioAttachment(blob: Blob, durationSec: number): P
   const fileName = `voice-note-${Date.now()}.${ext}`;
   const cleanDuration = Math.max(1, Math.round(durationSec || 1));
 
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('تعذر تجهيز الرسالة الصوتية'));
-    reader.readAsDataURL(blob);
-  });
-
   if (blob.size <= INLINE_DATA_URL_MAX_BYTES) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('تعذر تجهيز الرسالة الصوتية'));
+      reader.readAsDataURL(blob);
+    });
+    onProgress?.(100);
     return {
       id,
       name: fileName,
@@ -407,30 +521,15 @@ export async function prepareAudioAttachment(blob: Blob, durationSec: number): P
     };
   }
 
-  const res = await fetch(apiUrl('/api/chat/upload'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName,
-      mimeType: rawMime,
-      dataUrl
-    })
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(errText || 'فشل رفع الرسالة الصوتية');
-  }
-
-  const data = await res.json();
+  const uploaded = await uploadBlobInChunks(blob, fileName, rawMime, onProgress);
   return {
     id,
     name: fileName,
-    size: formatFileSize(data.sizeBytes || blob.size),
+    size: formatFileSize(uploaded.sizeBytes || blob.size),
     type: 'audio',
-    url: resolveApiAssetUrl(data.url),
-    mimeType: data.mimeType || rawMime,
-    fileSizeBytes: data.sizeBytes || blob.size,
+    url: resolveApiAssetUrl(uploaded.url),
+    mimeType: uploaded.mimeType || rawMime,
+    fileSizeBytes: uploaded.sizeBytes || blob.size,
     durationSec: cleanDuration,
     storage: 'server'
   };

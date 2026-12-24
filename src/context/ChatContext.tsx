@@ -177,6 +177,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     persistOutbox();
   }, [persistOutbox]);
 
+  // Reliable retry queue for failed /api/chat/read requests so blue double checks never stick half-synced
+  const pendingReadAcksRef = useRef<Map<string, { readerId: string; targetId: string; channelId?: string; messageIds: string[] }>>(new Map());
+
   // Channels state (default public channels + synced custom groups + self-chat channels)
   const [channels, setChannels] = useState<ChatChannel[]>(() => {
     try {
@@ -415,6 +418,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       pendingOutboxRef.current = remaining;
       persistOutbox();
+
+      // Retry any failed read-receipt acknowledgements
+      if (pendingReadAcksRef.current.size > 0) {
+        const entries = Array.from(pendingReadAcksRef.current.entries());
+        for (const [key, payload] of entries) {
+          if (disposed) return;
+          try {
+            const res = await fetch(apiUrl('/api/chat/read'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            if (res.ok) {
+              pendingReadAcksRef.current.delete(key);
+            }
+          } catch {}
+        }
+      }
     };
 
     const backfillMissingToServer = async (
@@ -587,13 +608,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 let changed = false;
                 const next = prev.map(m => {
                   if (updatedIds.has(m.id)) {
-                    const currentReadBy = m.readBy || [];
-                    if (!currentReadBy.some(u => isSameUserId(u, readerId))) {
+                    const baseReadBy = Array.isArray(m.readBy) ? [...m.readBy] : (m.senderId ? [m.senderId] : []);
+                    if (m.senderId && !baseReadBy.some(u => isSameUserId(u, m.senderId))) {
+                      baseReadBy.unshift(m.senderId);
+                    }
+                    const hasReader = Boolean(readerId && baseReadBy.some(u => isSameUserId(u, readerId)));
+                    if (!hasReader && readerId) {
+                      baseReadBy.push(readerId);
+                    }
+                    if (!hasReader || m.status !== 'read') {
                       changed = true;
                       return {
                         ...m,
-                        readBy: [...currentReadBy, readerId],
-                        readByDetails: { ...(m.readByDetails || {}), [readerId]: readAt },
+                        readBy: baseReadBy,
+                        readByDetails: readerId
+                          ? { ...(m.readByDetails || {}), [readerId]: readAt }
+                          : m.readByDetails,
                         status: 'read' as const,
                         readAt: m.readAt || readAt
                       };
@@ -827,20 +857,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     if (updatedMap.size > 0) {
-      setMessages(prev => prev.map(m => updatedMap.get(m.id) || m));
+      setMessages(prev =>
+        mergeChatMessages(prev, Array.from(updatedMap.values()), {
+          deletedIds: deletedMessageIdsRef.current,
+          excludeId: isDemoMessage
+        })
+      );
     }
 
     if (toUpdate.length > 0 || effectiveType === 'channel' || effectiveType === 'dm') {
       const isChan = effectiveType === 'channel' || channelsRef.current.some(c => c.id === targetId);
+      const readPayload = {
+        readerId,
+        targetId,
+        channelId: isChan ? targetId : undefined,
+        messageIds: toUpdate.map(m => m.id)
+      };
+      const ackKey = `${readerId}__${targetId}`;
       fetch(apiUrl('/api/chat/read'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          readerId,
-          targetId,
-          channelId: isChan ? targetId : undefined
+        body: JSON.stringify(readPayload)
+      })
+        .then(res => {
+          if (res.ok) {
+            pendingReadAcksRef.current.delete(ackKey);
+          } else if (toUpdate.length > 0) {
+            const existing = pendingReadAcksRef.current.get(ackKey);
+            const mergedIds = Array.from(new Set([...(existing?.messageIds || []), ...readPayload.messageIds]));
+            pendingReadAcksRef.current.set(ackKey, { ...readPayload, messageIds: mergedIds });
+          }
         })
-      }).catch(err => console.warn('[Chat] Server read sync notice:', err));
+        .catch(err => {
+          console.warn('[Chat] Server read sync queued for retry:', err);
+          if (toUpdate.length > 0) {
+            const existing = pendingReadAcksRef.current.get(ackKey);
+            const mergedIds = Array.from(new Set([...(existing?.messageIds || []), ...readPayload.messageIds]));
+            pendingReadAcksRef.current.set(ackKey, { ...readPayload, messageIds: mergedIds });
+          }
+        });
 
       if (toUpdate.length > 0) {
         markChatMessagesReadInFirestore(toUpdate, readerId, readAt).catch(() => {});
@@ -1096,7 +1151,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: editedAt
     };
 
-    setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
+    setMessages(prev =>
+      prev.map(m =>
+        m.id === messageId
+          ? {
+              ...m,
+              text: cleanText,
+              isEdited: true,
+              editedAt,
+              updatedAt: editedAt
+            }
+          : m
+      )
+    );
 
     enqueueOutboxItem({ kind: 'message', data: updatedMsg });
     fetch(apiUrl('/api/chat/edit'), {
@@ -1167,7 +1234,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reactions: currentReactions
     };
 
-    setMessages(prev => prev.map(m => (m.id === messageId ? updatedMsg : m)));
+    setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, reactions: currentReactions } : m)));
 
     fetch(apiUrl('/api/chat/reaction'), {
       method: 'POST',

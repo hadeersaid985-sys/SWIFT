@@ -32,14 +32,17 @@ import {
   Sliders,
   LogOut,
   X,
-  Lock
+  Lock,
+  RefreshCw
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { TeamMember, AttendanceRecord, AttendanceStatus, CompanyExpense, MonthlyPayrollRecord } from '../../types/crm';
 import confetti from 'canvas-confetti';
 import { formatSystemTimeAr } from '../../utils/timeUtils';
 import { isMatchingAttendanceUser } from '../../utils/attendanceSyncLogic';
-import { isStrictAdminUser } from '../../utils/swiftFinanceLogic';
+import { isStrictAdminUser, formatMonthArabic, normalizeMonthKey } from '../../utils/swiftFinanceLogic';
+import { computeAttendancePayrollAdjustment } from '../../utils/swiftFinanceExtras';
+import { FinancePinGate, lockFinanceVault } from '../finance/FinancePinGate';
 
 export const PayrollAttendanceView: React.FC = () => {
   const {
@@ -76,6 +79,7 @@ export const PayrollAttendanceView: React.FC = () => {
 
   // Selected month for payroll view (defaults to current month)
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [payrollPullNotice, setPayrollPullNotice] = useState<string>('');
 
   // Modals state
   const [selectedMemberForPayslip, setSelectedMemberForPayslip] = useState<TeamMember | null>(null);
@@ -689,7 +693,30 @@ export const PayrollAttendanceView: React.FC = () => {
     );
   }
 
+  const handlePullAttendanceToPayroll = () => {
+    let updatedCount = 0;
+    team.forEach(member => {
+      const existing = monthlyPayrolls.find(
+        p => p.memberId === member.id && normalizeMonthKey(p.month) === selectedMonth
+      );
+      const computed = computeAttendancePayrollAdjustment({
+        member,
+        monthKey: selectedMonth,
+        attendanceRecords: attendanceRecords || [],
+        existingPayroll: existing,
+        currencyFallback: brandConfig?.systemCurrency || 'ج.م'
+      });
+      saveMonthlyPayroll(computed);
+      updatedCount++;
+    });
+    setPayrollPullNotice(
+      `تم سحب التأخيرات والغياب تلقائياً لـ ${updatedCount} موظف في ${formatMonthArabic(selectedMonth)} وحساب الصافي في مسير المرتبات.`
+    );
+    setTimeout(() => setPayrollPullNotice(''), 6000);
+  };
+
   return (
+    <FinancePinGate title="الخزنة المالية والمرتبات (حماية إضافية)">
     <div className="space-y-5 animate-in fade-in pb-12">
       {/* 1. Header Banner */}
       <div className="bg-white text-slate-800 p-5 rounded-xl shadow-xs border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -711,6 +738,16 @@ export const PayrollAttendanceView: React.FC = () => {
 
         {/* Global Action Buttons */}
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => lockFinanceVault()}
+            className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold cursor-pointer transition-colors"
+            title="قفل الخزنة المالية والمرتبات فوراً"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>قفل الخزنة</span>
+          </button>
+
           <button
             onClick={handleQuickPresentAll}
             className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-xs cursor-pointer transition-colors"
@@ -738,6 +775,16 @@ export const PayrollAttendanceView: React.FC = () => {
           </button>
 
           <button
+            type="button"
+            onClick={handlePullAttendanceToPayroll}
+            className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-xs cursor-pointer transition-colors"
+            title="سحب التأخيرات والغياب غير بعذر من سجل الحضور وحساب صافي المرتب لكل موظف تلقائياً"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>سحب التأخيرات والغياب</span>
+          </button>
+
+          <button
             onClick={handlePayAllSalaries}
             className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs cursor-pointer transition-colors"
             title="اعتماد وصرف كشف رواتب الشهر دفعة واحدة"
@@ -747,6 +794,20 @@ export const PayrollAttendanceView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {payrollPullNotice && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-between gap-2">
+          <span>{payrollPullNotice}</span>
+          <button
+            type="button"
+            onClick={() => setPayrollPullNotice('')}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+            aria-label="إغلاق التنبيه"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* 2. Global Currency Switcher & Management Bar */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -2135,5 +2196,6 @@ export const PayrollAttendanceView: React.FC = () => {
       {/* Render Payslip Modal */}
       {renderPayslipModal()}
     </div>
+    </FinancePinGate>
   );
 };

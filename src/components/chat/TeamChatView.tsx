@@ -151,6 +151,7 @@ export const TeamChatView: React.FC = () => {
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ fileName: string; percent: number } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
@@ -404,7 +405,15 @@ export const TeamChatView: React.FC = () => {
 
   const handleSendVoiceNote = async (blob: Blob, durationSec: number) => {
     setUploadError(null);
-    const attachment = await prepareAudioAttachment(blob, durationSec);
+    setUploadProgress({ fileName: 'رسالة صوتية', percent: 0 });
+    let attachment: ChatAttachment;
+    try {
+      attachment = await prepareAudioAttachment(blob, durationSec, pct => {
+        setUploadProgress({ fileName: 'رسالة صوتية', percent: pct });
+      });
+    } finally {
+      setUploadProgress(null);
+    }
     await sendMessage({
       text: '',
       channelId: activeChatType === 'channel' ? activeChatId : undefined,
@@ -465,7 +474,7 @@ export const TeamChatView: React.FC = () => {
     textareaRef.current?.focus();
   };
 
-  // Hybrid file attachment processing (compresses images, inline <= 320KB, uploads larger <= 10MB)
+  // Hybrid file attachment processing (compresses images, inline <= 320KB, streams larger <= 10GB in chunks)
   const processSelectedFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
@@ -476,13 +485,17 @@ export const TeamChatView: React.FC = () => {
     try {
       const prepared: ChatAttachment[] = [];
       for (const file of files) {
-        const att = await prepareChatAttachment(file);
+        setUploadProgress({ fileName: file.name, percent: 0 });
+        const att = await prepareChatAttachment(file, pct => {
+          setUploadProgress({ fileName: file.name, percent: pct });
+        });
         prepared.push(att);
       }
       setPendingAttachments(prev => [...prev, ...prepared]);
     } catch (err: any) {
       setUploadError(err?.message || 'حدث خطأ أثناء تجهيز المرفق');
     } finally {
+      setUploadProgress(null);
       setIsUploadingFiles(false);
     }
   };
@@ -1190,7 +1203,7 @@ export const TeamChatView: React.FC = () => {
             <div className="absolute inset-0 bg-emerald-900/75 backdrop-blur-xs z-40 flex flex-col items-center justify-center text-white pointer-events-none border-4 border-dashed border-[#25d366] m-2 rounded-2xl">
               <Upload className="w-12 h-12 mb-2 text-[#25d366]" />
               <div className="text-base font-black">أفلت الملفات أو الصور هنا لإرسالها</div>
-              <div className="text-xs text-emerald-100 mt-1">حتى 10 ميجابايت لكل ملف</div>
+              <div className="text-xs text-emerald-100 mt-1">حتى 10 جيجابايت لكل ملف</div>
             </div>
           )}
 
@@ -1699,11 +1712,26 @@ export const TeamChatView: React.FC = () => {
           )}
 
           {/* Pending Attachments Bar */}
-          {(pendingAttachments.length > 0 || isUploadingFiles) && (
+          {(pendingAttachments.length > 0 || isUploadingFiles || uploadProgress) && (
             <div className="bg-[#f0f2f5] border-t border-slate-200 px-4 py-2 flex items-center gap-2 overflow-x-auto shrink-0">
-              {isUploadingFiles && (
-                <div className="text-xs font-bold text-emerald-700 px-2 shrink-0">
-                  جاري تجهيز الملفات...
+              {(isUploadingFiles || uploadProgress) && (
+                <div className="bg-white border border-emerald-200 rounded-xl px-3 py-2 flex flex-col gap-1 min-w-[200px] shrink-0 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800">
+                    <span className="truncate max-w-[160px]">
+                      {uploadProgress ? `جاري رفع: ${uploadProgress.fileName}` : 'جاري تجهيز الملفات...'}
+                    </span>
+                    {uploadProgress && (
+                      <span dir="ltr" className="font-mono text-emerald-700 shrink-0">
+                        {uploadProgress.percent}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="w-full h-1.5 bg-emerald-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#00a884] transition-all duration-200"
+                      style={{ width: `${uploadProgress ? Math.max(5, uploadProgress.percent) : 35}%` }}
+                    />
+                  </div>
                 </div>
               )}
               {pendingAttachments.map(att => (

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { CRMProvider, useCRM } from './context/CRMContext';
-import { ChatProvider } from './context/ChatContext';
+import { getInstallmentAlerts } from './utils/swiftFinanceExtras';
+import { ChatProvider, useChat } from './context/ChatContext';
 import { Sidebar } from './components/Sidebar';
 import { TopNavbar } from './components/TopNavbar';
 import { ReportsListView } from './components/reports/ReportsListView';
@@ -134,8 +135,67 @@ const AppContent: React.FC = () => {
     isStrictAdmin,
     isSalesUser,
     isCurrentUserInSeoTeam,
-    renewalsDueSoonCount
+    renewalsDueSoonCount,
+    clientFinancialContracts,
+    notifications
   } = useCRM();
+  const { unreadCount: unreadChatCount } = useChat();
+
+  const unreadNotifsForBadge = useMemo(() => {
+    if (!isAuthenticated || !currentUser) return 0;
+    const list = Array.isArray(notifications) ? notifications : [];
+    const visible = isManager
+      ? list
+      : list.filter(n => {
+          if (n.recipientUserId) {
+            return (
+              n.recipientUserId === currentUser.id ||
+              n.recipientUserId === currentUser.username ||
+              n.recipientUserId === currentUser.employeeCode
+            );
+          }
+          if (n.mentionedUserId) {
+            return (
+              n.mentionedUserId === currentUser.id ||
+              n.mentionedUserId === currentUser.username ||
+              n.mentionedUserId === currentUser.employeeCode
+            );
+          }
+          return true;
+        });
+    return visible.filter(n => !n.isRead).length;
+  }, [isAuthenticated, currentUser, notifications, isManager]);
+
+  // WhatsApp-style browser tab title counter & PWA app icon badge
+  useEffect(() => {
+    const baseTitle = brandConfig?.brandName
+      ? `${brandConfig.brandName} | نظام المهام وإدارة الفريق`
+      : 'سويفت مايند - swiftmynd | نظام المهام وإدارة الفريق';
+    const totalUnread = isAuthenticated ? unreadChatCount + unreadNotifsForBadge : 0;
+
+    if (typeof document !== 'undefined') {
+      document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${baseTitle}` : baseTitle;
+    }
+
+    if (typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & {
+        setAppBadge?: (count?: number) => Promise<void>;
+        clearAppBadge?: () => Promise<void>;
+      };
+      try {
+        if (totalUnread > 0 && typeof nav.setAppBadge === 'function') {
+          void nav.setAppBadge(totalUnread).catch(() => {});
+        } else if (totalUnread === 0 && typeof nav.clearAppBadge === 'function') {
+          void nav.clearAppBadge().catch(() => {});
+        }
+      } catch {}
+    }
+  }, [isAuthenticated, unreadChatCount, unreadNotifsForBadge, brandConfig?.brandName]);
+
+  const installmentAlerts = useMemo(
+    () => (isStrictAdmin ? getInstallmentAlerts(clientFinancialContracts || []) : { overdue: [], dueSoon: [], all: [] }),
+    [isStrictAdmin, clientFinancialContracts]
+  );
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isLoginPage, setIsLoginPage] = useState(checkIsLoginUrl);
   const [showLoginView, setShowLoginView] = useState(checkIsLoginUrl);
@@ -296,6 +356,31 @@ const AppContent: React.FC = () => {
               className="bg-amber-800 hover:bg-amber-900 text-white px-3 py-1 rounded text-xs font-semibold transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
             >
               متابعة التجديدات ←
+            </button>
+          </div>
+        )}
+
+        {/* Strict Admin-Only Proactive Installment Alerts Banner */}
+        {isStrictAdmin && installmentAlerts.all.length > 0 && effectiveTab !== 'finance' && (
+          <div className="bg-rose-600 text-white px-3 sm:px-5 py-2 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-sm shrink-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span>🔔 تنبيه أقساط عملاء (للأدمن فقط):</span>
+              {installmentAlerts.overdue.length > 0 && (
+                <span className="bg-white/20 px-2 py-0.5 rounded-md">
+                  {installmentAlerts.overdue.length} متأخر
+                </span>
+              )}
+              {installmentAlerts.dueSoon.length > 0 && (
+                <span className="bg-white/20 px-2 py-0.5 rounded-md">
+                  {installmentAlerts.dueSoon.length} مستحق خلال 3 أيام
+                </span>
+              )}
+            </div>
+            <button
+              onClick={() => setActiveTab('finance')}
+              className="bg-white text-rose-700 hover:bg-rose-50 px-3 py-1 rounded text-xs font-black transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              مراجعة الأقساط والتذكير ←
             </button>
           </div>
         )}
