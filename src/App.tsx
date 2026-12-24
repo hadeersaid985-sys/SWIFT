@@ -131,6 +131,7 @@ const AppContent: React.FC = () => {
     returnToAdmin,
     brandConfig,
     isManager,
+    isStrictAdmin,
     isSalesUser,
     isCurrentUserInSeoTeam,
     renewalsDueSoonCount
@@ -363,14 +364,20 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'support' && <ProjectsView />}
               {effectiveTab === 'integrations' && <ProjectsView />}
               {effectiveTab === 'system_settings' && <SystemSettingsView />}
-              {(effectiveTab === 'payroll' || effectiveTab === 'salaries') && <PayrollAttendanceView />}
-              {effectiveTab === 'finance' && <FinancialSystemView />}
+              {(effectiveTab === 'payroll' || effectiveTab === 'salaries') && (
+                isStrictAdmin ? <PayrollAttendanceView /> : <WorkQueueView />
+              )}
+              {effectiveTab === 'finance' && (
+                isStrictAdmin ? <FinancialSystemView /> : <WorkQueueView />
+              )}
               {effectiveTab === 'sales_commissions' && <SalesCommissionView />}
               {effectiveTab === 'marketing_ideas' && <MarketingIdeasThoughtsView />}
 
               {/* Sub-views from Sales menu */}
               {effectiveTab === 'contacts' && <LeadsView />}
-              {effectiveTab === 'accounts' && <FinancialSystemView />}
+              {effectiveTab === 'accounts' && (
+                isStrictAdmin ? <FinancialSystemView /> : <WorkQueueView />
+              )}
               {effectiveTab === 'forecasts' && <AnalyticsView />}
               {effectiveTab === 'documents' && <ReportsListView />}
               {effectiveTab === 'campaigns' && <ReportsListView />}

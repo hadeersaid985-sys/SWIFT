@@ -2075,6 +2075,102 @@ async function startServer() {
     }
   });
 
+  const isStrictAdminActor = (teamList: any[], actorId?: string): boolean => {
+    if (!actorId) return true;
+    if (actorId === 'user-1' || actorId === 'user-admin') return true;
+    const found = (teamList || []).find((m: any) => m && m.id === actorId);
+    return Boolean(found && found.accessLevel === 'admin');
+  };
+
+  // Persist Admin-only financial data (contracts, installments, payments, expenses, payrolls, recurring)
+  app.post('/api/finance/sync', (req, res) => {
+    try {
+      const {
+        clientFinancialContracts,
+        companyExpenses,
+        monthlyPayrolls,
+        recurringObligations,
+        financialAccounts,
+        actorId
+      } = req.body || {};
+      const current = readCurrentData();
+      if (!isStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      if (Array.isArray(clientFinancialContracts)) {
+        current.clientFinancialContracts = clientFinancialContracts;
+      }
+      if (Array.isArray(companyExpenses)) {
+        current.companyExpenses = companyExpenses;
+      }
+      if (Array.isArray(monthlyPayrolls)) {
+        current.monthlyPayrolls = monthlyPayrolls;
+      }
+      if (Array.isArray(recurringObligations)) {
+        current.recurringObligations = recurringObligations;
+      }
+      if (Array.isArray(financialAccounts)) {
+        current.financialAccounts = financialAccounts;
+      }
+      saveData(current);
+      broadcastLiveSync({
+        type: 'FINANCE_MUTATION',
+        clientFinancialContracts: current.clientFinancialContracts,
+        companyExpenses: current.companyExpenses,
+        monthlyPayrolls: current.monthlyPayrolls,
+        recurringObligations: current.recurringObligations,
+        financialAccounts: current.financialAccounts,
+        updatedAt: current.updatedAt
+      });
+      return res.json({
+        success: true,
+        updatedAt: current.updatedAt
+      });
+    } catch (err) {
+      console.error('Error syncing finance data:', err);
+      return res.status(500).json({ error: 'Failed to save finance data' });
+    }
+  });
+
+  // Persist Admin-only employee salary and start month/date update
+  app.post('/api/team/compensation', (req, res) => {
+    try {
+      const { memberId, salary, salaryCurrency, allowances, contractType, joinedDate, actorId } = req.body || {};
+      if (!memberId) {
+        return res.status(400).json({ error: 'memberId is required' });
+      }
+      const current = readCurrentData();
+      const teamList: any[] = Array.isArray(current.team) ? current.team : [];
+      if (!isStrictAdminActor(teamList, actorId)) {
+        return res.status(403).json({ error: 'Admin access required' });
+      }
+      const idx = teamList.findIndex(m => m && m.id === memberId);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Team member not found' });
+      }
+      teamList[idx] = {
+        ...teamList[idx],
+        ...(salary !== undefined ? { salary: Number(salary) || 0 } : {}),
+        ...(salaryCurrency ? { salaryCurrency: String(salaryCurrency) } : {}),
+        ...(allowances !== undefined ? { allowances: Number(allowances) || 0 } : {}),
+        ...(contractType ? { contractType } : {}),
+        ...(joinedDate ? { joinedDate: String(joinedDate) } : {})
+      };
+      current.team = sanitizeTeam(teamList);
+      saveData(current);
+      broadcastLiveSync({
+        type: 'TEAM_MUTATION',
+        team: current.team,
+        deletedTeamMemberIds: current.deletedTeamMemberIds,
+        updatedAt: current.updatedAt
+      });
+      return res.json({ success: true, member: current.team[idx], updatedAt: current.updatedAt });
+    } catch (err) {
+      console.error('Error saving team member compensation:', err);
+      return res.status(500).json({ error: 'Failed to save team member compensation' });
+    }
+  });
+
   // Save / Sync full synchronized data with SMART MERGE (prevents cross-device data wiping)
   app.post('/api/data', (req, res) => {
     try {

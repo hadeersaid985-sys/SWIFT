@@ -75,7 +75,8 @@ export const TeamView: React.FC = () => {
     brandConfig,
     isCurrentUserAccountManager,
     accountManagerClients,
-    accountManagerTeam
+    accountManagerTeam,
+    isStrictAdmin
   } = useCRM();
 
   const currency = brandConfig?.systemCurrency || 'ج.م';
@@ -452,7 +453,7 @@ export const TeamView: React.FC = () => {
             <span>{isManager ? 'بطاقات الفريق ومتابعة أعباء المهام' : 'دليل الزملاء وفريق العمل'}</span>
           </button>
 
-          {isManager && (
+          {isStrictAdmin && (
             <button
               onClick={() => setActiveSubTab('salaries')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-all cursor-pointer shrink-0 ${
@@ -1021,7 +1022,7 @@ export const TeamView: React.FC = () => {
       )}
 
       {/* VIEW 3: SALARIES, ATTENDANCE & PROFIT (سيستم الرواتب والحضور والغياب والمكسب الشامل - للأدمن فقط) */}
-      {activeSubTab === 'salaries' && isManager && (
+      {activeSubTab === 'salaries' && isStrictAdmin && (
         <PayrollAttendanceView />
       )}
       {false && activeSubTab === 'salaries' && isManager && (

@@ -31,13 +31,15 @@ import {
   PieChart,
   Sliders,
   LogOut,
-  X
+  X,
+  Lock
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { TeamMember, AttendanceRecord, AttendanceStatus, CompanyExpense, MonthlyPayrollRecord } from '../../types/crm';
 import confetti from 'canvas-confetti';
 import { formatSystemTimeAr } from '../../utils/timeUtils';
 import { isMatchingAttendanceUser } from '../../utils/attendanceSyncLogic';
+import { isStrictAdminUser } from '../../utils/swiftFinanceLogic';
 
 export const PayrollAttendanceView: React.FC = () => {
   const {
@@ -72,8 +74,8 @@ export const PayrollAttendanceView: React.FC = () => {
     return new Date().toISOString().split('T')[0];
   });
 
-  // Selected month for payroll view
-  const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
+  // Selected month for payroll view (defaults to current month)
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
 
   // Modals state
   const [selectedMemberForPayslip, setSelectedMemberForPayslip] = useState<TeamMember | null>(null);
@@ -672,6 +674,20 @@ export const PayrollAttendanceView: React.FC = () => {
   };
 
   const activeCurrency = brandConfig?.systemCurrency || 'ج.م';
+
+  if (!isStrictAdminUser(currentUser)) {
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white border border-rose-200 rounded-2xl p-8 text-center shadow-xs space-y-3">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-black text-slate-900">هذه الصفحة سرية ومتاحة للأدمن فقط</h2>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          بيانات مرتبات الموظفين وتواريخ بداية العمل وكشوف الرواتب محمية بصلاحية الأدمن فقط.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5 animate-in fade-in pb-12">

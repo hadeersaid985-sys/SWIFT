@@ -42,11 +42,16 @@ import {
   Send,
   HelpCircle,
   RefreshCw,
-  FolderKanban
+  FolderKanban,
+  Lock,
+  Save,
+  Users
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
+import { apiUrl } from '../../utils/apiConfig';
 import {
   ClientFinancialContract,
+  ClientInstallmentItem,
   ClientPaymentEntry,
   CompanyExpense,
   TeamMember,
@@ -55,13 +60,24 @@ import {
   RecurringObligation,
   ChartAccount,
   JournalEntry,
-  ClientInvoice
+  ClientInvoice,
+  MonthlyPayrollRecord
 } from '../../types/crm';
 import {
   exportFinancialTransactionsToExcel,
   exportClientStatementToExcel,
   exportTrialBalanceToExcel
 } from '../../utils/excelExport';
+import {
+  isStrictAdminUser,
+  calculatePayrollForMonth,
+  calculateSwiftProfitLossForMonth,
+  formatMonthArabic,
+  generateInstallmentSchedule,
+  normalizeMonthKey
+} from '../../utils/swiftFinanceLogic';
+import { SwiftProfitLossPanel } from './SwiftProfitLossPanel';
+import { ClientInstallmentsModal } from './ClientInstallmentsModal';
 import confetti from 'canvas-confetti';
 
 // Initial Accounts: الخزائن والبنوك
@@ -241,8 +257,15 @@ export const FinancialSystemView: React.FC = () => {
     companyExpenses,
     addCompanyExpense,
     deleteCompanyExpense,
+    monthlyPayrolls,
+    saveMonthlyPayroll,
+    markPayrollPaid,
+    updateTeamMemberSalary,
     clientFinancialContracts,
     recordClientPayment,
+    deleteClientPayment,
+    recordInstallmentPayment,
+    updateClientInstallment,
     addClientFinancialContract,
     updateClientFinancialContract,
     deleteClientFinancialContract,
@@ -250,17 +273,20 @@ export const FinancialSystemView: React.FC = () => {
     tasks,
     deals,
     brandConfig,
-    isManager
+    isManager,
+    isStrictAdmin
   } = useCRM();
 
-  // 7 Main Section Tabs
-  type MainTab = 'overview' | 'clients' | 'transactions' | 'payroll' | 'recurring' | 'treasury' | 'reports';
+  const currency = brandConfig?.systemCurrency || 'ج.م';
+
+  // Main Section Tabs (with dedicated Swift Profit & Loss tab)
+  type MainTab = 'overview' | 'profit_loss' | 'clients' | 'transactions' | 'payroll' | 'recurring' | 'treasury' | 'reports';
   const [activeTab, setActiveTab] = useState<MainTab>('overview');
 
   // Filter & Search
   const [searchQuery, setSearchQuery] = useState('');
   const [periodFilter, setPeriodFilter] = useState<'today' | 'this_month' | 'this_quarter' | 'all'>('this_month');
-  const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
 
   // Persistent Accounts State
   const [accounts, setAccounts] = useState<FinancialAccount[]>(() => {
@@ -294,6 +320,42 @@ export const FinancialSystemView: React.FC = () => {
     localStorage.setItem('swiftmynd_recurring_obligations', JSON.stringify(recurringObligations));
   }, [recurringObligations]);
 
+  // Hydrate recurringObligations & accounts from server on mount (Admin only)
+  useEffect(() => {
+    if (!isStrictAdminUser(currentUser)) return;
+    let active = true;
+    fetch(apiUrl('/api/data?_t=' + Date.now()), { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!active || !data) return;
+        if (Array.isArray(data.recurringObligations) && data.recurringObligations.length > 0) {
+          setRecurringObligations(data.recurringObligations);
+        }
+        if (Array.isArray(data.financialAccounts) && data.financialAccounts.length > 0) {
+          setAccounts(data.financialAccounts);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id]);
+
+  const syncRecurringAndAccounts = (nextRecurring?: RecurringObligation[], nextAccounts?: FinancialAccount[]) => {
+    if (!isStrictAdminUser(currentUser)) return;
+    try {
+      fetch(apiUrl('/api/finance/sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(nextRecurring ? { recurringObligations: nextRecurring } : {}),
+          ...(nextAccounts ? { financialAccounts: nextAccounts } : {}),
+          actorId: currentUser?.id
+        })
+      }).catch(() => {});
+    } catch {}
+  };
+
   // Persistent Chart of Accounts
   const [chartOfAccounts, setChartOfAccounts] = useState<ChartAccount[]>(() => {
     try {
@@ -315,10 +377,29 @@ export const FinancialSystemView: React.FC = () => {
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [isNewContractModalOpen, setIsNewContractModalOpen] = useState(false);
   const [isNewObligationModalOpen, setIsNewObligationModalOpen] = useState(false);
-  const [selectedClientForStatement, setSelectedClientForStatement] = useState<any | null>(null);
+  const [selectedContractIdForStatement, setSelectedContractIdForStatement] = useState<string | null>(null);
   const [selectedClientForPayment, setSelectedClientForPayment] = useState<ClientFinancialContract | null>(null);
   const [selectedMemberForPayslip, setSelectedMemberForPayslip] = useState<TeamMember | null>(null);
   const [activeVoucherForPrint, setActiveVoucherForPrint] = useState<any | null>(null);
+  const [showImportClientsPicker, setShowImportClientsPicker] = useState(false);
+  const [contractInstallmentCount, setContractInstallmentCount] = useState<number>(3);
+  const [editingContract, setEditingContract] = useState<ClientFinancialContract | null>(null);
+
+  // Employee Salary & Start Month Edit Modal State (Admin only)
+  const [editingSalaryMember, setEditingSalaryMember] = useState<TeamMember | null>(null);
+  const [salaryEditForm, setSalaryEditForm] = useState<{
+    salary: number;
+    salaryCurrency: string;
+    allowances: number;
+    contractType: TeamMember['contractType'];
+    startMonth: string;
+  }>({
+    salary: 0,
+    salaryCurrency: currency,
+    allowances: 0,
+    contractType: 'دوام كامل',
+    startMonth: new Date().toISOString().slice(0, 7)
+  });
 
   // Transfer Form State
   const [transferForm, setTransferForm] = useState({
@@ -489,16 +570,65 @@ export const FinancialSystemView: React.FC = () => {
     return list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [clientFinancialContracts, companyExpenses, recurringObligations, accounts]);
 
+  // Month-aware Payroll Summary (only counts employees active in selectedMonth)
+  const monthlyPayrollSummary = useMemo(
+    () => calculatePayrollForMonth(team, selectedMonth, monthlyPayrolls),
+    [team, selectedMonth, monthlyPayrolls]
+  );
+
+  // Month-aware Swift Cash-Basis Profit & Loss
+  const currentMonthPnL = useMemo(
+    () =>
+      calculateSwiftProfitLossForMonth({
+        monthKey: selectedMonth,
+        team,
+        clientFinancialContracts,
+        companyExpenses,
+        monthlyPayrolls,
+        recurringObligations
+      }),
+    [selectedMonth, team, clientFinancialContracts, companyExpenses, monthlyPayrolls, recurringObligations]
+  );
+
+  // Live selected contract for statement/installments modal
+  const selectedClientForStatement = useMemo(
+    () =>
+      selectedContractIdForStatement
+        ? clientFinancialContracts.find(c => c.id === selectedContractIdForStatement) || null
+        : null,
+    [selectedContractIdForStatement, clientFinancialContracts]
+  );
+
+  // Preview installment schedule inside New Contract Modal
+  const newContractPreviewInstallments = useMemo(
+    () =>
+      generateInstallmentSchedule({
+        contractId: 'preview',
+        totalValue: Number(newContractForm.contractTotalValue || 0),
+        paidUpfront: Number(newContractForm.totalPaidAmount || 0),
+        installmentCount: contractInstallmentCount,
+        startDate: newContractForm.contractStartDate,
+        firstDueDate: newContractForm.nextPaymentDueDate
+      }),
+    [
+      newContractForm.contractTotalValue,
+      newContractForm.totalPaidAmount,
+      newContractForm.contractStartDate,
+      newContractForm.nextPaymentDueDate,
+      contractInstallmentCount
+    ]
+  );
+
   // ==================== FINANCIAL KPIS CALCULATION ====================
   const financialKPIs = useMemo(() => {
     // 1. Total Inflow / Received from Clients (المقبوضات الفعلية)
     const actualCashInflow = clientFinancialContracts.reduce((sum, c) => sum + (c.totalPaidAmount || 0), 0);
 
-    // 2. Total Outflow / Paid (المدفوعات الفعلية)
+    // 2. Total Outflow / Paid (المدفوعات الفعلية للشهر المحدد شامل الرواتب النشطة فقط)
     const totalOperatingExpenses = companyExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
     const paidRecurring = recurringObligations.reduce((sum, r) => sum + (r.paidAmountThisPeriod || 0), 0);
-    const paidSalaries = team.reduce((sum, m) => sum + (m.salary || 0) + (m.allowances || 0), 0);
-    const actualCashOutflow = totalOperatingExpenses + paidRecurring;
+    const paidSalaries = monthlyPayrollSummary.totalActiveNet;
+    const actualCashOutflow = totalOperatingExpenses + paidRecurring + currentMonthPnL.salariesExpense;
 
     // 3. Outstanding Receivables (المستحق من العملاء)
     const totalRemainingReceivables = clientFinancialContracts.reduce((sum, c) => sum + (c.remainingBalance || 0), 0);
@@ -537,24 +667,24 @@ export const FinancialSystemView: React.FC = () => {
       paidSalaries,
       unpaidRecurring
     };
-  }, [clientFinancialContracts, companyExpenses, recurringObligations, team, accounts]);
+  }, [clientFinancialContracts, companyExpenses, recurringObligations, monthlyPayrollSummary, currentMonthPnL, accounts]);
 
   // Handle Internal Transfer Submit (تحويل داخلي دون احتسابه كإيراد أو مصروف)
   const handleTransferSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (transferForm.amount <= 0 || transferForm.fromAccountId === transferForm.toAccountId) return;
 
-    setAccounts(prev =>
-      prev.map(acc => {
-        if (acc.id === transferForm.fromAccountId) {
-          return { ...acc, currentBalance: acc.currentBalance - Number(transferForm.amount) };
-        }
-        if (acc.id === transferForm.toAccountId) {
-          return { ...acc, currentBalance: acc.currentBalance + Number(transferForm.amount) };
-        }
-        return acc;
-      })
-    );
+    const nextAccounts = accounts.map(acc => {
+      if (acc.id === transferForm.fromAccountId) {
+        return { ...acc, currentBalance: acc.currentBalance - Number(transferForm.amount) };
+      }
+      if (acc.id === transferForm.toAccountId) {
+        return { ...acc, currentBalance: acc.currentBalance + Number(transferForm.amount) };
+      }
+      return acc;
+    });
+    setAccounts(nextAccounts);
+    syncRecurringAndAccounts(undefined, nextAccounts);
 
     confetti({ particleCount: 60, spread: 60, origin: { y: 0.7 } });
     setIsTransferModalOpen(false);
@@ -569,7 +699,7 @@ export const FinancialSystemView: React.FC = () => {
       clientContractId: selectedClientForPayment.id,
       clientName: selectedClientForPayment.clientName,
       amount: Number(clientPaymentForm.amount),
-      currency: selectedClientForPayment.currency || 'ج.م',
+      currency: selectedClientForPayment.currency || currency,
       paymentDate: clientPaymentForm.paymentDate,
       paymentMethod: clientPaymentForm.paymentMethod,
       referenceNumber: clientPaymentForm.referenceNumber,
@@ -577,25 +707,33 @@ export const FinancialSystemView: React.FC = () => {
       receivedBy: currentUser?.name || 'المدير'
     });
 
-    // Update target account balance
-    setAccounts(prev =>
-      prev.map(acc => {
-        if (acc.id === clientPaymentForm.accountId) {
-          return { ...acc, currentBalance: acc.currentBalance + Number(clientPaymentForm.amount) };
-        }
-        return acc;
-      })
-    );
+    const nextAccounts = accounts.map(acc => {
+      if (acc.id === clientPaymentForm.accountId) {
+        return { ...acc, currentBalance: acc.currentBalance + Number(clientPaymentForm.amount) };
+      }
+      return acc;
+    });
+    setAccounts(nextAccounts);
+    syncRecurringAndAccounts(undefined, nextAccounts);
 
     confetti({ particleCount: 75, spread: 70, origin: { y: 0.7 } });
     setIsNewTransactionModalOpen(false);
     setSelectedClientForPayment(null);
   };
 
-  // Handle Add New Contract Submit
+  // Handle Add New Contract Submit (with generated installment schedule)
   const handleAddContract = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newContractForm.clientName.trim() || newContractForm.contractTotalValue <= 0) return;
+
+    const generated = generateInstallmentSchedule({
+      contractId: 'fc-' + Date.now(),
+      totalValue: Number(newContractForm.contractTotalValue),
+      paidUpfront: Number(newContractForm.totalPaidAmount) || 0,
+      installmentCount: contractInstallmentCount,
+      startDate: newContractForm.contractStartDate,
+      firstDueDate: newContractForm.nextPaymentDueDate
+    });
 
     addClientFinancialContract({
       clientId: 'client-' + Date.now(),
@@ -603,11 +741,13 @@ export const FinancialSystemView: React.FC = () => {
       companyName: newContractForm.companyName.trim() || newContractForm.clientName.trim(),
       serviceTitle: newContractForm.serviceTitle,
       contractTotalValue: Number(newContractForm.contractTotalValue),
-      currency: newContractForm.currency,
+      currency: newContractForm.currency || currency,
       totalPaidAmount: Number(newContractForm.totalPaidAmount) || 0,
       contractStartDate: newContractForm.contractStartDate,
       nextPaymentDueDate: newContractForm.nextPaymentDueDate,
-      paymentPlan: newContractForm.paymentPlan,
+      paymentPlan: contractInstallmentCount === 1 ? 'دفعة واحدة' : contractInstallmentCount === 2 ? 'دفعتين' : newContractForm.paymentPlan,
+      installmentCount: generated.length,
+      installments: generated,
       paymentStatus: Number(newContractForm.totalPaidAmount) >= Number(newContractForm.contractTotalValue) ? 'خالص بالكامل' : 'متبقي مبالغ',
       phone: newContractForm.phone,
       whatsappNumber: newContractForm.whatsappNumber || newContractForm.phone,
@@ -617,31 +757,123 @@ export const FinancialSystemView: React.FC = () => {
     setIsNewContractModalOpen(false);
   };
 
+  // Handle Import Active Client from clientRenewals into New Contract Form
+  const handleImportActiveClient = (renewalId: string) => {
+    const client = (clientRenewals || []).find(r => r.id === renewalId);
+    if (!client) return;
+    setNewContractForm({
+      clientName: client.clientName || '',
+      companyName: client.company || client.clientName || '',
+      serviceTitle: client.serviceName || 'إدارة وتسويق رقمي',
+      contractTotalValue: Number(client.amount || 0),
+      currency: client.currency || currency,
+      totalPaidAmount: 0,
+      contractStartDate: client.startDate || new Date().toISOString().split('T')[0],
+      nextPaymentDueDate: client.renewalDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+      paymentPlan: 'أقساط شهرية',
+      phone: client.phone || '',
+      whatsappNumber: client.whatsappNumber || client.phone || '',
+      notes: client.notes || ''
+    });
+    setShowImportClientsPicker(false);
+    setIsNewContractModalOpen(true);
+  };
+
+  // Open Edit Employee Salary & Start Month Modal
+  const handleOpenEditSalary = (member: TeamMember) => {
+    setEditingSalaryMember(member);
+    setSalaryEditForm({
+      salary: Number(member.salary || 0),
+      salaryCurrency: member.salaryCurrency || currency,
+      allowances: Number(member.allowances || 0),
+      contractType: member.contractType || 'دوام كامل',
+      startMonth: normalizeMonthKey(member.joinedDate) || new Date().toISOString().slice(0, 7)
+    });
+  };
+
+  const handleSaveSalaryAndStartMonth = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSalaryMember) return;
+    const joinedDate = salaryEditForm.startMonth ? `${salaryEditForm.startMonth}-01` : undefined;
+    updateTeamMemberSalary(
+      editingSalaryMember.id,
+      Number(salaryEditForm.salary) || 0,
+      salaryEditForm.salaryCurrency || currency,
+      Number(salaryEditForm.allowances) || 0,
+      salaryEditForm.contractType,
+      joinedDate
+    );
+    confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
+    setEditingSalaryMember(null);
+  };
+
+  // Mark employee salary as paid/pending for selectedMonth
+  const handleTogglePayrollPaid = (member: TeamMember, currentlyPaid: boolean, baseSalary: number, allowances: number) => {
+    const existing = monthlyPayrolls.find(
+      p => p.memberId === member.id && normalizeMonthKey(p.month) === selectedMonth
+    );
+    const totalAllowances = existing?.allowances ?? allowances;
+    const totalBonus = existing?.bonus ?? 0;
+    const totalDeductions = existing?.totalDeductions ?? 0;
+    const netPayable = Math.max(0, baseSalary + totalAllowances + totalBonus - totalDeductions);
+    if (existing) {
+      saveMonthlyPayroll({
+        ...existing,
+        paymentStatus: currentlyPaid ? 'pending' : 'paid',
+        paidAt: currentlyPaid ? undefined : new Date().toISOString().split('T')[0],
+        paymentMethod: existing.paymentMethod || 'تحويل بنكي'
+      });
+    } else {
+      saveMonthlyPayroll({
+        id: `pay-${member.id}-${selectedMonth}`,
+        memberId: member.id,
+        memberName: member.name,
+        month: selectedMonth,
+        baseSalary,
+        salaryCurrency: member.salaryCurrency || currency,
+        allowances: totalAllowances,
+        bonus: totalBonus,
+        attendedDays: 22,
+        absentDays: 0,
+        lateMinutes: 0,
+        absenceDeduction: 0,
+        delayDeduction: 0,
+        otherDeductions: 0,
+        totalDeductions,
+        netPayable,
+        paymentStatus: currentlyPaid ? 'pending' : 'paid',
+        paidAt: currentlyPaid ? undefined : new Date().toISOString().split('T')[0],
+        paymentMethod: 'تحويل بنكي'
+      });
+    }
+    if (!currentlyPaid) {
+      confetti({ particleCount: 45, spread: 55, origin: { y: 0.7 } });
+    }
+  };
+
   // Handle Pay Recurring Obligation (سداد التزام متكرر بنقرة واحدة)
   const handlePayObligation = (obligation: RecurringObligation) => {
-    setRecurringObligations(prev =>
-      prev.map(item => {
-        if (item.id === obligation.id) {
-          return {
-            ...item,
-            paidThisPeriod: true,
-            paidAmountThisPeriod: item.periodicAmount,
-            lastPaidDate: new Date().toISOString().split('T')[0]
-          };
-        }
-        return item;
-      })
-    );
+    const nextRecurring = recurringObligations.map(item => {
+      if (item.id === obligation.id) {
+        return {
+          ...item,
+          paidThisPeriod: true,
+          paidAmountThisPeriod: item.periodicAmount,
+          lastPaidDate: new Date().toISOString().split('T')[0]
+        };
+      }
+      return item;
+    });
+    setRecurringObligations(nextRecurring);
 
-    // Also deduct from target account
-    setAccounts(prev =>
-      prev.map(acc => {
-        if (acc.id === obligation.targetAccountId) {
-          return { ...acc, currentBalance: acc.currentBalance - obligation.periodicAmount };
-        }
-        return acc;
-      })
-    );
+    const nextAccounts = accounts.map(acc => {
+      if (acc.id === obligation.targetAccountId) {
+        return { ...acc, currentBalance: acc.currentBalance - obligation.periodicAmount };
+      }
+      return acc;
+    });
+    setAccounts(nextAccounts);
+    syncRecurringAndAccounts(nextRecurring, nextAccounts);
 
     confetti({ particleCount: 40, spread: 50, origin: { y: 0.6 } });
   };
@@ -666,6 +898,21 @@ export const FinancialSystemView: React.FC = () => {
       window.print();
     }, 200);
   };
+
+  // STRICT ADMIN GUARD: Never render financial/payroll/profit-loss data for non-admins
+  if (!isStrictAdminUser(currentUser)) {
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white border border-rose-200 rounded-2xl p-8 text-center shadow-xs space-y-3">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-black text-slate-900">هذه الصفحة سرية ومتاحة للأدمن فقط</h2>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          بيانات رواتب الموظفين وتواريخ بداية العمل ومدفوعات وأقساط العملاء وحساب مكسب وخسارة سويفت محصورة على الأدمن فقط.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
@@ -735,6 +982,18 @@ export const FinancialSystemView: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('profit_loss')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'profit_loss'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+          }`}
+        >
+          <Scale className="w-4 h-4" />
+          <span>مكسب وخسارة سويفت 🔒</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('clients')}
           className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'clients'
@@ -743,7 +1002,7 @@ export const FinancialSystemView: React.FC = () => {
           }`}
         >
           <Building className="w-4 h-4" />
-          <span>02. حسابات العملاء B2B ({clientFinancialContracts.length})</span>
+          <span>02. العملاء والأقساط ({clientFinancialContracts.length})</span>
         </button>
 
         <button
@@ -767,7 +1026,7 @@ export const FinancialSystemView: React.FC = () => {
           }`}
         >
           <UserCheck className="w-4 h-4" />
-          <span>04. المرتبات ومستحقات الموظفين ({team.length})</span>
+          <span>04. المرتبات وبداية الموظفين ({team.length})</span>
         </button>
 
         <button
@@ -806,6 +1065,23 @@ export const FinancialSystemView: React.FC = () => {
           <span>07. الحسابات والتقارير المحاسبية</span>
         </button>
       </div>
+
+      {/* ========================================================================= */}
+      {/* TAB: SWIFT PROFIT & LOSS (حساب مكسب وخسارة سويفت - للأدمن فقط)            */}
+      {/* ========================================================================= */}
+      {activeTab === 'profit_loss' && (
+        <SwiftProfitLossPanel
+          team={team}
+          clientFinancialContracts={clientFinancialContracts}
+          companyExpenses={companyExpenses}
+          monthlyPayrolls={monthlyPayrolls}
+          recurringObligations={recurringObligations}
+          selectedMonth={selectedMonth}
+          onSelectMonth={setSelectedMonth}
+          brandName={brandConfig?.brandName || 'سويفت مايند'}
+          currency={currency}
+        />
+      )}
 
       {/* ========================================================================= */}
       {/* TAB 1: 01. FINANCIAL SUMMARY & DASHBOARD (الملخص المالي)                   */}
@@ -1120,28 +1396,68 @@ export const FinancialSystemView: React.FC = () => {
               />
             </div>
 
-            <button
-              onClick={() => setIsNewContractModalOpen(true)}
-              className="w-full sm:w-auto justify-center flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>إضافة عقد عميل جديد</span>
-            </button>
+            <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowImportClientsPicker(!showImportClientsPicker)}
+                className="flex-1 sm:flex-initial justify-center flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>استيراد من العملاء النشطين ({(clientRenewals || []).length})</span>
+              </button>
+
+              <button
+                onClick={() => setIsNewContractModalOpen(true)}
+                className="flex-1 sm:flex-initial justify-center flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة عقد عميل جديد</span>
+              </button>
+            </div>
           </div>
+
+          {showImportClientsPicker && (
+            <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-indigo-900">
+                  اختر عميلاً من قائمة العملاء النشطين لإنشاء عقد مالي وجدول أقساط له فوراً:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowImportClientsPicker(false)}
+                  className="text-indigo-700 hover:text-indigo-950 p-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
+                {(clientRenewals || []).map(cl => (
+                  <button
+                    key={cl.id}
+                    type="button"
+                    onClick={() => handleImportActiveClient(cl.id)}
+                    className="px-3 py-1.5 bg-white hover:bg-indigo-600 hover:text-white border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 transition-colors cursor-pointer"
+                  >
+                    {cl.clientName} {cl.amount ? `(${Number(cl.amount).toLocaleString()} ${cl.currency || currency})` : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Client Financial Table */}
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="overflow-x-auto -mx-1 sm:mx-0">
-              <table className="w-full min-w-[720px] text-right text-xs">
+              <table className="w-full min-w-[820px] text-right text-xs">
                 <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200">
                   <tr>
                     <th className="py-3 px-4">العميل والمؤسسة</th>
-                    <th className="py-3 px-3">الخدمة / الباقة</th>
+                    <th className="py-3 px-3">الخدمة / نظام السداد</th>
                     <th className="py-3 px-3">قيمة العقد</th>
                     <th className="py-3 px-3">المدفوع حتى الآن</th>
                     <th className="py-3 px-3">المتبقي على العميل</th>
+                    <th className="py-3 px-3">الأقساط وآخر دفع</th>
                     <th className="py-3 px-3">حالة السداد</th>
-                    <th className="py-3 px-3">موعد الدفعة القادمة</th>
                     <th className="py-3 px-4 text-center">إجراءات الحساب</th>
                   </tr>
                 </thead>
@@ -1152,7 +1468,13 @@ export const FinancialSystemView: React.FC = () => {
                       c.companyName.toLowerCase().includes(searchQuery.toLowerCase()) ||
                       c.serviceTitle.toLowerCase().includes(searchQuery.toLowerCase())
                     )
-                    .map(contract => (
+                    .map(contract => {
+                      const instList = Array.isArray(contract.installments) ? contract.installments : [];
+                      const paidInstCount = instList.filter(i => i.status === 'paid').length;
+                      const latestPayment = [...(contract.payments || [])].sort((a, b) =>
+                        (b.paymentDate || '').localeCompare(a.paymentDate || '')
+                      )[0];
+                      return (
                       <tr key={contract.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3.5 px-4">
                           <div className="font-black text-slate-900">{contract.clientName}</div>
@@ -1167,18 +1489,27 @@ export const FinancialSystemView: React.FC = () => {
                           <div className="text-[10px] text-slate-400 mt-0.5">نظام: {contract.paymentPlan}</div>
                         </td>
 
-                        <td className="py-3.5 px-3 font-bold text-slate-900">
+                        <td className="py-3.5 px-3 font-bold text-slate-900 font-mono">
                           {contract.contractTotalValue.toLocaleString()} {contract.currency}
                         </td>
 
-                        <td className="py-3.5 px-3 font-bold text-emerald-600">
+                        <td className="py-3.5 px-3 font-bold text-emerald-600 font-mono">
                           {contract.totalPaidAmount.toLocaleString()} {contract.currency}
                         </td>
 
-                        <td className="py-3.5 px-3 font-black text-sm">
+                        <td className="py-3.5 px-3 font-black text-sm font-mono">
                           <span className={contract.remainingBalance > 0 ? 'text-amber-600' : 'text-slate-400'}>
                             {contract.remainingBalance.toLocaleString()} {contract.currency}
                           </span>
+                        </td>
+
+                        <td className="py-3.5 px-3">
+                          <div className="font-bold text-indigo-700 text-[11px]">
+                            {instList.length > 0 ? `${paidInstCount} / ${instList.length} أقساط مدفوعة` : 'بدون جدول أقساط'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                            {latestPayment ? `آخر دفع: ${latestPayment.paymentDate}` : `القادم: ${contract.nextPaymentDueDate || '—'}`}
+                          </div>
                         </td>
 
                         <td className="py-3.5 px-3">
@@ -1200,16 +1531,19 @@ export const FinancialSystemView: React.FC = () => {
                           )}
                         </td>
 
-                        <td className="py-3.5 px-3">
-                          <div className="flex items-center gap-1 font-semibold text-slate-700">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            <span>{contract.nextPaymentDueDate || 'غير محدد'}</span>
-                          </div>
-                        </td>
-
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1">
-                            {/* Record Payment Button */}
+                            {/* Open Installments & Statement Modal */}
+                            <button
+                              onClick={() => setSelectedContractIdForStatement(contract.id)}
+                              className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+                              title="الأقساط وتاريخ دفع كل قسط وكشف الحساب"
+                            >
+                              <Calendar className="w-3 h-3" />
+                              <span>الأقساط</span>
+                            </button>
+
+                            {/* Quick Record Payment Button */}
                             <button
                               onClick={() => {
                                 setSelectedClientForPayment(contract);
@@ -1225,13 +1559,13 @@ export const FinancialSystemView: React.FC = () => {
                               <span>دفعة</span>
                             </button>
 
-                            {/* Statement of Account Button */}
+                            {/* Edit Contract */}
                             <button
-                              onClick={() => setSelectedClientForStatement(contract)}
-                              className="p-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
-                              title="عرض كشف حساب العميل وتاسكاته"
+                              onClick={() => setEditingContract(contract)}
+                              className="p-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                              title="تعديل بيانات العقد"
                             >
-                              <FileText className="w-3.5 h-3.5" />
+                              <Edit3 className="w-3.5 h-3.5" />
                             </button>
 
                             {/* WhatsApp Reminder */}
@@ -1244,10 +1578,20 @@ export const FinancialSystemView: React.FC = () => {
                                 <MessageCircle className="w-3.5 h-3.5" />
                               </button>
                             )}
+
+                            {/* Delete Contract */}
+                            <button
+                              onClick={() => deleteClientFinancialContract(contract.id)}
+                              className="p-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer"
+                              title="حذف العقد"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -1381,47 +1725,56 @@ export const FinancialSystemView: React.FC = () => {
       {/* ========================================================================= */}
       {activeTab === 'payroll' && (
         <div className="space-y-4">
-          <div className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-blue-600" />
-                <span>مسير مرتبات موظفي الشركة - شهر {selectedMonth}</span>
+                <span>المرتبات وبداية عمل الموظفين — {formatMonthArabic(selectedMonth)} 🔒</span>
               </h2>
-              <p className="text-[11px] text-slate-500">
-                الراتب الأساسي، البدلات، المكافآت، الخصومات المعتمدة، وسجل الصرف الرسمي
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                حدد لكل موظف شهر بدء العمل والمرتب الشهري. يُحتسب راتب الموظف تلقائياً في مكسب وخسارة سويفت بدءاً من شهر بدايته فقط.
               </p>
             </div>
 
-            <div className="text-xs font-bold text-slate-700">
-              إجمالي رواتب الفريق: <strong className="text-blue-600 text-sm">{financialKPIs.paidSalaries.toLocaleString()} ج.م</strong>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold text-slate-600">الشهر:</label>
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={e => setSelectedMonth(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800"
+                />
+              </div>
+              <div className="text-xs font-bold text-slate-700 bg-blue-50 border border-blue-200 rounded-xl px-3 py-1.5">
+                إجمالي رواتب النشطين ({monthlyPayrollSummary.activeCount}):{' '}
+                <strong className="text-blue-700 font-mono">
+                  {monthlyPayrollSummary.totalActiveNet.toLocaleString()} {currency}
+                </strong>
+              </div>
             </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="overflow-x-auto -mx-1 sm:mx-0">
-              <table className="w-full min-w-[760px] text-right text-xs">
+              <table className="w-full min-w-[840px] text-right text-xs">
                 <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200">
                   <tr>
                     <th className="py-3 px-4">الموظف</th>
-                    <th className="py-3 px-3">المسمى والقسم</th>
+                    <th className="py-3 px-3">بدأ من شهر</th>
                     <th className="py-3 px-3">الراتب الأساسي</th>
                     <th className="py-3 px-3">البدلات والمكافآت</th>
-                    <th className="py-3 px-3">الخصومات المعتمدة</th>
-                    <th className="py-3 px-3">صافي الراتب المستحق</th>
-                    <th className="py-3 px-3">حساب الصرف</th>
+                    <th className="py-3 px-3">الخصومات</th>
+                    <th className="py-3 px-3">الصافي المحتسب بالشهر</th>
                     <th className="py-3 px-3">حالة الصرف</th>
-                    <th className="py-3 px-4 text-center">إجراءات</th>
+                    <th className="py-3 px-4 text-center">إجراءات الأدمن</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {team.map(member => {
-                    const base = member.salary || 0;
-                    const allow = member.allowances || 0;
-                    const net = base + allow;
-                    const isPaid = member.id === 'user-1' || member.id === 'user-islam';
-
+                  {monthlyPayrollSummary.rows.map(row => {
+                    const { member, startMonth, isActiveInMonth, baseSalary, allowances, bonuses, deductions, netSalary, isPaid } = row;
                     return (
-                      <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr key={member.id} className={`transition-colors ${isActiveInMonth ? 'hover:bg-slate-50/80' : 'bg-slate-50/70 opacity-70'}`}>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2.5">
                             <img
@@ -1431,70 +1784,76 @@ export const FinancialSystemView: React.FC = () => {
                             />
                             <div>
                               <div className="font-black text-slate-900">{member.name}</div>
-                              <div className="text-[10px] text-slate-400 font-mono">{member.employeeCode}</div>
+                              <div className="text-[10px] text-slate-400">{member.role || 'عضو فريق'} • {member.department}</div>
                             </div>
                           </div>
                         </td>
 
                         <td className="py-3.5 px-3">
-                          <div className="font-semibold text-slate-800">{member.role || 'عضو فريق'}</div>
-                          <div className="text-[10px] text-slate-400">{member.department}</div>
+                          <div className="font-bold text-indigo-800">{formatMonthArabic(startMonth)}</div>
+                          <div className="mt-0.5">
+                            {isActiveInMonth ? (
+                              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                نشط بهذا الشهر
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold text-slate-500 bg-slate-200 px-1.5 py-0.5 rounded">
+                                لم يبدأ العمل بعد
+                              </span>
+                            )}
+                          </div>
                         </td>
 
-                        <td className="py-3.5 px-3 font-bold text-slate-900">
-                          {base.toLocaleString()} {member.salaryCurrency || 'ج.م'}
+                        <td className="py-3.5 px-3 font-bold text-slate-900 font-mono">
+                          {baseSalary.toLocaleString()} {row.currency}
                         </td>
 
-                        <td className="py-3.5 px-3 font-semibold text-emerald-600">
-                          +{allow.toLocaleString()} {member.salaryCurrency || 'ج.م'}
+                        <td className="py-3.5 px-3 font-semibold text-emerald-600 font-mono">
+                          +{(allowances + bonuses).toLocaleString()} {row.currency}
                         </td>
 
-                        <td className="py-3.5 px-3 text-slate-400 font-semibold">0 ج.م</td>
-
-                        <td className="py-3.5 px-3 font-black text-sm text-slate-900">
-                          {net.toLocaleString()} {member.salaryCurrency || 'ج.م'}
+                        <td className="py-3.5 px-3 text-rose-600 font-semibold font-mono">
+                          {deductions > 0 ? `-${deductions.toLocaleString()}` : '0'} {row.currency}
                         </td>
 
-                        <td className="py-3.5 px-3 text-slate-600">
-                          البنك التجاري الدولي (CIB)
+                        <td className="py-3.5 px-3 font-black text-sm text-slate-900 font-mono">
+                          {netSalary.toLocaleString()} {row.currency}
                         </td>
 
                         <td className="py-3.5 px-3">
-                          {isPaid ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-lg text-[10px] font-bold">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>تم التحويل</span>
-                            </span>
+                          {!isActiveInMonth ? (
+                            <span className="text-[10px] text-slate-400 font-bold">غير مستحق</span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-100 text-blue-800 rounded-lg text-[10px] font-bold">
-                              <Clock className="w-3 h-3" />
-                              <span>معتمد للصرف</span>
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePayrollPaid(member, isPaid, baseSalary, allowances)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                                isPaid
+                                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                  : 'bg-blue-100 text-blue-800 hover:bg-blue-200'
+                              }`}
+                              title="اضغط لتغيير حالة الصرف"
+                            >
+                              {isPaid ? <CheckCircle2 className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                              <span>{isPaid ? 'تم الصرف ✓' : 'تحديد كمدفوع'}</span>
+                            </button>
                           )}
                         </td>
 
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1">
                             <button
-                              onClick={() => {
-                                const phone = (member.whatsappNumber || member.phone || '').replace(/[^0-9]/g, '');
-                                const msg = encodeURIComponent(
-                                  `مفردات مرتب شهر ${selectedMonth} 📄\n` +
-                                  `الموظف: ${member.name} (${member.employeeCode})\n` +
-                                  `الراتب الأساسي: ${(member.salary || 0).toLocaleString()} ج.م\n` +
-                                  `البدلات: ${(member.allowances || 0).toLocaleString()} ج.م\n` +
-                                  `الصافي: ${net.toLocaleString()} ج.م\n` +
-                                  `— الإدارة المالية ${brandConfig?.brandName || 'سويفت مايند'}`
-                                );
-                                window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
-                              }}
-                              className="p-1.5 bg-green-50 text-green-700 hover:bg-green-100 rounded-lg cursor-pointer"
-                              title="إرسال عبر واتساب"
+                              type="button"
+                              onClick={() => handleOpenEditSalary(member)}
+                              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1"
+                              title="تعديل الراتب وشهر بدء العمل"
                             >
-                              <MessageCircle className="w-3.5 h-3.5" />
+                              <Edit3 className="w-3 h-3" />
+                              <span>الراتب وشهر البدء</span>
                             </button>
 
                             <button
+                              type="button"
                               onClick={() => setSelectedMemberForPayslip(member)}
                               className="p-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer"
                               title="طباعة قسيمة الراتب الرسمية"
@@ -2118,120 +2477,15 @@ export const FinancialSystemView: React.FC = () => {
       {/* MODAL: CLIENT STATEMENT OF ACCOUNT (كشف حساب العميل التفصيلي)               */}
       {/* ========================================================================= */}
       {selectedClientForStatement && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-              <div>
-                <h3 className="text-base font-black text-slate-900">
-                  كشف حساب العميل: {selectedClientForStatement.clientName}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {selectedClientForStatement.companyName} • {selectedClientForStatement.serviceTitle}
-                </p>
-              </div>
-              <button
-                onClick={() => setSelectedClientForStatement(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto space-y-4 text-xs">
-              {/* Financial KPI Summary for Client */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 font-bold block">إجمالي قيمة التعاقد</span>
-                  <strong className="text-sm font-black text-slate-900">
-                    {selectedClientForStatement.contractTotalValue.toLocaleString()} {selectedClientForStatement.currency}
-                  </strong>
-                </div>
-                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                  <span className="text-[10px] text-emerald-600 font-bold block">إجمالي المحصل</span>
-                  <strong className="text-sm font-black text-emerald-700">
-                    {selectedClientForStatement.totalPaidAmount.toLocaleString()} {selectedClientForStatement.currency}
-                  </strong>
-                </div>
-                <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
-                  <span className="text-[10px] text-amber-600 font-bold block">الرصيد المستحق المتبقي</span>
-                  <strong className="text-sm font-black text-amber-700">
-                    {selectedClientForStatement.remainingBalance.toLocaleString()} {selectedClientForStatement.currency}
-                  </strong>
-                </div>
-              </div>
-
-              {/* Payments History Table */}
-              <div>
-                <h4 className="font-bold text-slate-900 mb-2">سجل الدفعات والتحصيلات المعتمدة:</h4>
-                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-                  <table className="w-full text-right text-xs">
-                    <thead className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">
-                      <tr>
-                        <th className="py-2.5 px-3">التاريخ</th>
-                        <th className="py-2.5 px-3">المبلغ</th>
-                        <th className="py-2.5 px-3">طريقة الدفع</th>
-                        <th className="py-2.5 px-3">رقم الحوالة</th>
-                        <th className="py-2.5 px-3">المستلم</th>
-                        <th className="py-2.5 px-3">ملاحظات</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                      {(selectedClientForStatement.payments || []).map((p: any, idx: number) => (
-                        <tr key={p.id || idx}>
-                          <td className="py-2 px-3">{p.paymentDate}</td>
-                          <td className="py-2 px-3 font-black text-emerald-600">
-                            +{p.amount.toLocaleString()} {p.currency}
-                          </td>
-                          <td className="py-2 px-3">{p.paymentMethod}</td>
-                          <td className="py-2 px-3 font-mono">{p.referenceNumber || '-'}</td>
-                          <td className="py-2 px-3">{p.receivedBy || 'المدير'}</td>
-                          <td className="py-2 px-3 text-slate-500">{p.note || '-'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between">
-              <button
-                onClick={() => {
-                  const records = (selectedClientForStatement.payments || []).map((p: any) => ({
-                    date: p.paymentDate,
-                    documentType: 'سند تحصيل',
-                    documentNumber: p.referenceNumber || p.id,
-                    description: `تحصيل دفعة - ${selectedClientForStatement.clientName}`,
-                    debit: 0,
-                    credit: p.amount,
-                    balance: selectedClientForStatement.remainingBalance,
-                    paymentMethod: p.paymentMethod,
-                    referenceNumber: p.referenceNumber
-                  }));
-                  exportClientStatementToExcel(
-                    selectedClientForStatement.clientName,
-                    selectedClientForStatement.companyName,
-                    records,
-                    selectedClientForStatement.remainingBalance,
-                    selectedClientForStatement.currency,
-                    brandConfig?.brandName || 'سويفت مايند'
-                  );
-                }}
-                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>تصدير كشف الحساب إكسيل</span>
-              </button>
-
-              <button
-                onClick={() => setSelectedClientForStatement(null)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold transition-all cursor-pointer"
-              >
-                إغلاق
-              </button>
-            </div>
-          </div>
-        </div>
+        <ClientInstallmentsModal
+          contract={selectedClientForStatement}
+          brandName={brandConfig?.brandName || 'سويفت مايند'}
+          onClose={() => setSelectedContractIdForStatement(null)}
+          onRecordInstallmentPayment={recordInstallmentPayment}
+          onUpdateInstallment={updateClientInstallment}
+          onDeletePayment={deleteClientPayment}
+          onUpdateContract={updateClientFinancialContract}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -2465,19 +2719,49 @@ export const FinancialSystemView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">نظام السداد</label>
+                  <label className="block font-bold text-slate-700 mb-1">عدد الأقساط (توليد الجدول تلقائياً)</label>
                   <select
-                    value={newContractForm.paymentPlan}
-                    onChange={e => setNewContractForm({ ...newContractForm, paymentPlan: e.target.value as any })}
+                    value={contractInstallmentCount}
+                    onChange={e => {
+                      const cnt = Number(e.target.value);
+                      setContractInstallmentCount(cnt);
+                      setNewContractForm({
+                        ...newContractForm,
+                        paymentPlan: cnt === 1 ? 'دفعة واحدة' : cnt === 2 ? 'دفعتين' : cnt === 4 ? 'اشتراك ربع سنوي' : 'أقساط شهرية'
+                      });
+                    }}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
                   >
-                    <option value="أقساط شهرية">أقساط شهرية</option>
-                    <option value="دفعتين">دفعتين (مقدم ومؤخر)</option>
-                    <option value="دفعة واحدة">دفعة واحدة كاملة</option>
-                    <option value="اشتراك ربع سنوي">اشتراك ربع سنوي</option>
+                    <option value={1}>دفعة واحدة</option>
+                    <option value={2}>قسطين (2)</option>
+                    <option value={3}>3 أقساط</option>
+                    <option value={4}>4 أقساط</option>
+                    <option value={6}>6 أقساط</option>
+                    <option value={12}>12 قسط شهري</option>
                   </select>
                 </div>
               </div>
+
+              {/* Live preview of installment schedule */}
+              {newContractPreviewInstallments.length > 0 && (
+                <div className="p-2.5 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-1.5">
+                  <div className="text-[11px] font-black text-indigo-900">
+                    معاينة جدول الأقساط ({newContractPreviewInstallments.length} دفعات):
+                  </div>
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {newContractPreviewInstallments.map(inst => (
+                      <div key={inst.id} className="flex items-center justify-between text-[11px] bg-white px-2.5 py-1 rounded-lg border border-indigo-100">
+                        <span className="font-bold text-slate-800">{inst.label}</span>
+                        <span className="font-mono text-slate-500">{inst.dueDate}</span>
+                        <span className="font-mono font-black text-indigo-700">
+                          {inst.amount.toLocaleString()} {newContractForm.currency || currency}
+                          {inst.status === 'paid' && ' ✓'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
@@ -2491,7 +2775,7 @@ export const FinancialSystemView: React.FC = () => {
                   type="submit"
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-xs cursor-pointer"
                 >
-                  حفظ العقد الجديد
+                  حفظ العقد وجدول الأقساط
                 </button>
               </div>
             </form>
@@ -2534,7 +2818,9 @@ export const FinancialSystemView: React.FC = () => {
                   notes: newObligationForm.notes,
                   status: 'active'
                 };
-                setRecurringObligations(prev => [newOb, ...prev]);
+                const nextRecurring = [newOb, ...recurringObligations];
+                setRecurringObligations(nextRecurring);
+                syncRecurringAndAccounts(nextRecurring);
                 setIsNewObligationModalOpen(false);
               }}
               className="p-4 space-y-3 text-xs overflow-y-auto"
@@ -2816,6 +3102,213 @@ export const FinancialSystemView: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ========================================================================= */}
+      {/* MODAL: EDIT EMPLOYEE SALARY & START MONTH (للأدمن فقط)                     */}
+      {/* ========================================================================= */}
+      {editingSalaryMember && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-[94vw] sm:w-full max-w-md rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">تعديل المرتب وشهر بدء العمل 🔒</h3>
+                <p className="text-[11px] text-slate-500">{editingSalaryMember.name} — {editingSalaryMember.role}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSalaryMember(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSalaryAndStartMonth} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">بدأ من شهر (يُحسب راتبه من هذا الشهر فقط) *</label>
+                <input
+                  type="month"
+                  required
+                  value={salaryEditForm.startMonth}
+                  onChange={e => setSalaryEditForm({ ...salaryEditForm, startMonth: e.target.value })}
+                  className="w-full bg-slate-50 border border-indigo-200 rounded-xl p-2.5 font-bold text-slate-900"
+                />
+                <p className="text-[10px] text-indigo-700 mt-1">
+                  المحدد: {formatMonthArabic(salaryEditForm.startMonth)}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">الراتب الأساسي الشهري *</label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={salaryEditForm.salary}
+                    onChange={e => setSalaryEditForm({ ...salaryEditForm, salary: Number(e.target.value) })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-black text-slate-900 font-mono text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">البدلات الشهرية</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={salaryEditForm.allowances}
+                    onChange={e => setSalaryEditForm({ ...salaryEditForm, allowances: Number(e.target.value) })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-emerald-700 font-mono text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">العملة</label>
+                  <select
+                    value={salaryEditForm.salaryCurrency}
+                    onChange={e => setSalaryEditForm({ ...salaryEditForm, salaryCurrency: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                  >
+                    <option value="ج.م">ج.م (جنيه مصري)</option>
+                    <option value="ر.س">ر.س (ريال سعودي)</option>
+                    <option value="USD">USD (دولار)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">نوع التعاقد</label>
+                  <select
+                    value={salaryEditForm.contractType || 'دوام كامل'}
+                    onChange={e => setSalaryEditForm({ ...salaryEditForm, contractType: e.target.value as TeamMember['contractType'] })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                  >
+                    <option value="دوام كامل">دوام كامل</option>
+                    <option value="دوام جزئي">دوام جزئي</option>
+                    <option value="عن بُعد">عن بُعد</option>
+                    <option value="فريلانسر">فريلانسر</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSalaryMember(null)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>حفظ الراتب وشهر البدء</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: EDIT CLIENT CONTRACT                                               */}
+      {/* ========================================================================= */}
+      {editingContract && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-[94vw] sm:w-full max-w-md rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <h3 className="text-sm font-black text-slate-900">تعديل عقد العميل: {editingContract.clientName}</h3>
+              <button
+                type="button"
+                onClick={() => setEditingContract(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                updateClientFinancialContract(editingContract.id, {
+                  clientName: editingContract.clientName,
+                  companyName: editingContract.companyName,
+                  serviceTitle: editingContract.serviceTitle,
+                  contractTotalValue: Number(editingContract.contractTotalValue) || 0,
+                  phone: editingContract.phone,
+                  whatsappNumber: editingContract.whatsappNumber || editingContract.phone
+                });
+                setEditingContract(null);
+              }}
+              className="p-4 space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">اسم العميل</label>
+                <input
+                  type="text"
+                  required
+                  value={editingContract.clientName}
+                  onChange={e => setEditingContract({ ...editingContract, clientName: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">الشركة / المؤسسة</label>
+                <input
+                  type="text"
+                  value={editingContract.companyName}
+                  onChange={e => setEditingContract({ ...editingContract, companyName: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">الخدمة / الباقة</label>
+                <input
+                  type="text"
+                  value={editingContract.serviceTitle}
+                  onChange={e => setEditingContract({ ...editingContract, serviceTitle: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">إجمالي قيمة العقد</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingContract.contractTotalValue}
+                    onChange={e => setEditingContract({ ...editingContract, contractTotalValue: Number(e.target.value) })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">رقم الهاتف</label>
+                  <input
+                    type="text"
+                    value={editingContract.phone || ''}
+                    onChange={e => setEditingContract({ ...editingContract, phone: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
+                  />
+                </div>
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingContract(null)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  حفظ التعديلات
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -778,6 +778,21 @@ export interface MonthlySalesCommissionRecord {
 }
 
 // ==================== سيستم العقود والمدفوعات وباقي دفع العملاء ====================
+export interface ClientInstallmentItem {
+  id: string;
+  installmentNumber: number; // رقم القسط (1, 2, 3...)
+  label: string; // مثال: "الدفعة المقدمة" أو "القسط 2"
+  amount: number;
+  dueDate: string; // تاريخ الاستحقاق المتوقع YYYY-MM-DD
+  status: 'paid' | 'pending' | 'overdue';
+  paidDate?: string; // تاريخ الدفع الفعلي YYYY-MM-DD
+  paidAmount?: number; // المبلغ المسدد فعلياً لهذا القسط
+  paymentMethod?: ClientPaymentEntry['paymentMethod'];
+  referenceNumber?: string;
+  note?: string;
+  paymentEntryId?: string;
+}
+
 export interface ClientPaymentEntry {
   id: string;
   clientContractId: string;
@@ -790,6 +805,8 @@ export interface ClientPaymentEntry {
   receiptUrl?: string;
   note?: string;
   receivedBy?: string;
+  installmentId?: string; // ربط الدفعة بقسط محدد
+  installmentNumber?: number;
   createdAt: string;
 }
 
@@ -807,12 +824,15 @@ export interface ClientFinancialContract {
   contractEndDate?: string; // تاريخ نهاية العقد
   nextPaymentDueDate?: string; // موعد استحقاق الدفعة القادمة
   paymentPlan: 'دفعة واحدة' | 'دفعتين' | 'أقساط شهرية' | 'اشتراك ربع سنوي' | 'أخرى';
+  installmentCount?: number; // عدد الأقساط المتفق عليها
+  installments?: ClientInstallmentItem[]; // جدول الأقساط وتواريخ سداد كل قسط
   paymentStatus: 'خالص بالكامل' | 'متبقي مبالغ' | 'متأخر في السداد';
   phone?: string;
   whatsappNumber?: string;
   notes?: string;
   payments: ClientPaymentEntry[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 // ==================== نظام الحسابات والمالية المتقدم (Advanced Financial System) ====================

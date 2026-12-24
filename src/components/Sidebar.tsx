@@ -65,6 +65,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
     currentUser,
     setIsBrandModalOpen,
     isManager,
+    isStrictAdmin,
     renewalsDueSoonCount,
     suspendedContracts,
     logoutUser,
@@ -1037,16 +1038,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
 
               {(!isCollapsed ? financeOpen : true) && (
                 <div className="space-y-0.5 pr-2 mt-0.5">
-                  <button
-                    onClick={() => handleSelectTab('finance')}
-                    className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
-                      activeTab === 'finance' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
-                    }`}
-                    title="المنظومة المالية والمصروفات"
-                  >
-                    <Wallet className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'finance' ? 'text-white' : 'text-[#9bb0cb]'}`} />
-                    {!isCollapsed && <span>المنظومة المالية والمصروفات</span>}
-                  </button>
+                  {isStrictAdmin && (
+                    <button
+                      onClick={() => handleSelectTab('finance')}
+                      className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                        activeTab === 'finance' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
+                      }`}
+                      title="المنظومة المالية ومكسب وخسارة سويفت (للأدمن فقط)"
+                    >
+                      <Wallet className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'finance' ? 'text-white' : 'text-[#9bb0cb]'}`} />
+                      {!isCollapsed && <span>المالية ومكسب وخسارة سويفت 🔒</span>}
+                    </button>
+                  )}
 
                   <button
                     onClick={() => handleSelectTab('sales_commissions')}
@@ -1081,16 +1084,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                     {!isCollapsed && <span>العقود الموقوفة</span>}
                   </button>
 
-                  <button
-                    onClick={() => handleSelectTab('payroll')}
-                    className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
-                      activeTab === 'payroll' || activeTab === 'salaries' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
-                    }`}
-                    title="سجل الحضور والرواتب"
-                  >
-                    <DollarSign className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'payroll' || activeTab === 'salaries' ? 'text-white' : 'text-[#9bb0cb]'}`} />
-                    {!isCollapsed && <span>سجل الرواتب والحضور</span>}
-                  </button>
+                  {isStrictAdmin && (
+                    <button
+                      onClick={() => handleSelectTab('payroll')}
+                      className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                        activeTab === 'payroll' || activeTab === 'salaries' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
+                      }`}
+                      title="سجل الحضور والرواتب (للأدمن فقط)"
+                    >
+                      <DollarSign className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'payroll' || activeTab === 'salaries' ? 'text-white' : 'text-[#9bb0cb]'}`} />
+                      {!isCollapsed && <span>سجل الرواتب والحضور 🔒</span>}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1616,13 +1621,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                       <span>المالية والعقود</span>
                     </div>
                     <div className="space-y-0.5 pr-2">
-                      <button
-                        onClick={() => handleSelectTab('finance')}
-                        className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'finance' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
-                      >
-                        <Wallet className="w-3.5 h-3.5 text-[#9bb0cb]" />
-                        <span>المنظومة المالية</span>
-                      </button>
+                      {isStrictAdmin && (
+                        <button
+                          onClick={() => handleSelectTab('finance')}
+                          className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'finance' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
+                        >
+                          <Wallet className="w-3.5 h-3.5 text-[#9bb0cb]" />
+                          <span>المالية ومكسب وخسارة سويفت 🔒</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => handleSelectTab('sales_commissions')}
                         className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'sales_commissions' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
@@ -1637,13 +1644,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                         <Clock className="w-3.5 h-3.5 text-[#9bb0cb]" />
                         <span>ملفات العملاء والاشتراكات</span>
                       </button>
-                      <button
-                        onClick={() => handleSelectTab('payroll')}
-                        className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'payroll' || activeTab === 'salaries' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
-                      >
-                        <DollarSign className="w-3.5 h-3.5 text-[#9bb0cb]" />
-                        <span>الرواتب والحضور</span>
-                      </button>
+                      {isStrictAdmin && (
+                        <button
+                          onClick={() => handleSelectTab('payroll')}
+                          className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'payroll' || activeTab === 'salaries' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
+                        >
+                          <DollarSign className="w-3.5 h-3.5 text-[#9bb0cb]" />
+                          <span>الرواتب والحضور 🔒</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 

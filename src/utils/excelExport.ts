@@ -289,3 +289,74 @@ export const exportTrialBalanceToExcel = (
   XLSX.writeFile(workbook, `${brandName}-ميزان-المراجعة-${dateStr}.xlsx`);
 };
 
+/**
+ * Export Swift Profit & Loss (مكسب وخسارة سويفت) monthly breakdown to Excel (.xlsx)
+ */
+export const exportSwiftProfitLossToExcel = (
+  rows: Array<{
+    monthKey: string;
+    label: string;
+    collectedRevenue: number;
+    activeEmployeesCount: number;
+    salariesExpense: number;
+    operatingExpenses: number;
+    recurringExpenses: number;
+    totalCosts: number;
+    netProfit: number;
+    marginPercent: number;
+    status: 'profit' | 'loss' | 'breakeven';
+  }>,
+  totals: {
+    collectedRevenue: number;
+    salariesExpense: number;
+    operatingExpenses: number;
+    recurringExpenses: number;
+    totalCosts: number;
+    netProfit: number;
+    marginPercent: number;
+    status: 'profit' | 'loss' | 'breakeven';
+  },
+  brandName: string = 'سويفت مايند',
+  currency: string = 'ج.م'
+) => {
+  const statusLabel = (s: 'profit' | 'loss' | 'breakeven') =>
+    s === 'profit' ? 'مكسب' : s === 'loss' ? 'خسارة' : 'تعادل';
+
+  const data = rows.map((r, idx) => ({
+    'م': idx + 1,
+    'الشهر': `${r.label} (${r.monthKey})`,
+    [`المقبوضات الفعلية (${currency})`]: r.collectedRevenue,
+    'الموظفون النشطون بالشهر': r.activeEmployeesCount,
+    [`رواتب الفريق (${currency})`]: r.salariesExpense,
+    [`المصروفات التشغيلية (${currency})`]: r.operatingExpenses,
+    [`الالتزامات المتكررة (${currency})`]: r.recurringExpenses,
+    [`إجمالي التكاليف (${currency})`]: r.totalCosts,
+    [`صافي المكسب / الخسارة (${currency})`]: r.netProfit,
+    'هامش الربح %': `${r.marginPercent}%`,
+    'النتيجة': statusLabel(r.status)
+  }));
+
+  data.push({
+    'م': 'الإجمالي' as any,
+    'الشهر': 'إجمالي الفترة المحددة',
+    [`المقبوضات الفعلية (${currency})`]: totals.collectedRevenue,
+    'الموظفون النشطون بالشهر': '-' as any,
+    [`رواتب الفريق (${currency})`]: totals.salariesExpense,
+    [`المصروفات التشغيلية (${currency})`]: totals.operatingExpenses,
+    [`الالتزامات المتكررة (${currency})`]: totals.recurringExpenses,
+    [`إجمالي التكاليف (${currency})`]: totals.totalCosts,
+    [`صافي المكسب / الخسارة (${currency})`]: totals.netProfit,
+    'هامش الربح %': `${totals.marginPercent}%`,
+    'النتيجة': statusLabel(totals.status)
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  if (!worksheet['!views']) worksheet['!views'] = [];
+  worksheet['!views'].push({ rightToLeft: true });
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'مكسب وخسارة سويفت');
+
+  const dateStr = new Date().toISOString().split('T')[0];
+  XLSX.writeFile(workbook, `${brandName}-مكسب-وخسارة-سويفت-${dateStr}.xlsx`);
+};
