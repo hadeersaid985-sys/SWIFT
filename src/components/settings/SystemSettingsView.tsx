@@ -29,7 +29,8 @@ import {
   HelpCircle,
   FolderDown,
   FileCheck,
-  FolderGit2
+  FolderGit2,
+  Clock
 } from 'lucide-react';
 import { useCRM, DEFAULT_BRAND_CONFIG } from '../../context/CRMContext';
 import { SwiftMyndLogo } from '../common/SwiftMyndLogo';
@@ -49,6 +50,11 @@ export const SystemSettingsView: React.FC = () => {
     clientRenewals,
     exportSystemBackup,
     importSystemBackup,
+    autoSaveEnabled,
+    setAutoSaveEnabled,
+    lastAutoSaveAt,
+    runAutoSaveNow,
+    restoreLastAutoSave,
     setIsGitHubModalOpen
   } = useCRM();
 
@@ -56,11 +62,54 @@ export const SystemSettingsView: React.FC = () => {
   const [formData, setFormData] = useState<BrandConfig>(brandConfig);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [importStatus, setImportStatus] = useState<{ type: 'success' | 'error' | null; message: string }>({ type: null, message: '' });
+  const [isAutoSaving, setIsAutoSaving] = useState(false);
   const [logoUrlInput, setLogoUrlInput] = useState('');
   const [faviconUrlInput, setFaviconUrlInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const faviconInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+
+  const handleRunAutoSaveNow = async () => {
+    setIsAutoSaving(true);
+    try {
+      const res = await runAutoSaveNow();
+      if (res.success) {
+        const scopeMsg =
+          res.serverSaved && res.localSaved
+            ? 'تم حفظ نسخة احتياطية على الجهاز ومزامنة البيانات مع قاعدة البيانات بنجاح.'
+            : res.serverSaved
+            ? 'تمت مزامنة البيانات وحفظها على قاعدة البيانات بنجاح.'
+            : 'تم حفظ نسخة احتياطية محلية على هذا الجهاز بنجاح (تعذّر الوصول للسيرفر حالياً).';
+        setImportStatus({ type: 'success', message: scopeMsg });
+      } else {
+        setImportStatus({
+          type: 'error',
+          message: 'تعذّر حفظ النسخة الاحتياطية الآن. تأكد من الاتصال أو مساحة المتصفح.'
+        });
+      }
+      setTimeout(() => setImportStatus({ type: null, message: '' }), 6000);
+    } finally {
+      setIsAutoSaving(false);
+    }
+  };
+
+  const handleRestoreAutoSave = () => {
+    const res = restoreLastAutoSave();
+    setImportStatus({ type: res.success ? 'success' : 'error', message: res.message });
+    setTimeout(() => setImportStatus({ type: null, message: '' }), 6000);
+  };
+
+  const formatAutoSaveTime = (iso: string | null) => {
+    if (!iso) return 'لم يتم حفظ نسخة تلقائية بعد';
+    try {
+      return new Intl.DateTimeFormat('ar-EG', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      }).format(new Date(iso));
+    } catch {
+      return iso;
+    }
+  };
 
   const handleImportBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1005,6 +1054,71 @@ export const SystemSettingsView: React.FC = () => {
               <div className="text-slate-400 font-bold text-[11px]">الصفقات والعملاء المحتملين</div>
               <div className="text-2xl font-black text-amber-600 mt-1">{deals.length + leads.length}</div>
               <div className="text-[10px] text-slate-500 mt-0.5 font-medium">{deals.length} صفقة + {leads.length} ليد مسجل</div>
+            </div>
+          </div>
+
+          {/* Automatic 30-Minute Checkpoint Backup Card */}
+          <div className="bg-white rounded-2xl border border-emerald-200 shadow-2xs p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="font-extrabold text-slate-900 text-sm">
+                    الحفظ التلقائي كل 30 دقيقة (حماية من انقطاع الكهرباء أو نسيان الحفظ)
+                  </h4>
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                      autoSaveEnabled
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {autoSaveEnabled ? 'مفعّل' : 'متوقف'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                  يحفظ النظام نسخة استرداد محلية ويرفع أي تعديلات معلّقة إلى قاعدة البيانات كل نصف ساعة تلقائياً وعند إغلاق الصفحة.
+                </p>
+                <div className="text-[11px] font-bold text-slate-500">
+                  آخر حفظ تلقائي: <span className="text-slate-800">{formatAutoSaveTime(lastAutoSaveAt)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAutoSaveEnabled(!autoSaveEnabled)}
+                className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                  autoSaveEnabled
+                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                }`}
+              >
+                {autoSaveEnabled ? 'إيقاف مؤقت' : 'تفعيل الحفظ التلقائي'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRunAutoSaveNow}
+                disabled={isAutoSaving}
+                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isAutoSaving ? 'جاري الحفظ...' : 'حفظ نسخة الآن'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRestoreAutoSave}
+                disabled={!lastAutoSaveAt}
+                className="px-4 py-2.5 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed text-amber-900 border border-amber-300 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>استرجاع آخر نسخة تلقائية</span>
+              </button>
             </div>
           </div>
 

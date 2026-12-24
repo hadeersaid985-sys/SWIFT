@@ -6,7 +6,7 @@ import {
   subscribeSseSupported,
   detectEngineFromPayload
 } from '../utils/apiConfig';
-import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ServicePackageKey,
@@ -542,6 +542,11 @@ interface CRMContextType {
   exportSystemBackup: () => string;
   getSystemBackupJson: () => string;
   importSystemBackup: (jsonData: string) => { success: boolean; message: string };
+  autoSaveEnabled: boolean;
+  setAutoSaveEnabled: (enabled: boolean) => void;
+  lastAutoSaveAt: string | null;
+  runAutoSaveNow: () => Promise<{ success: boolean; savedAt: string; serverSaved: boolean; localSaved: boolean }>;
+  restoreLastAutoSave: () => { success: boolean; message: string };
   isGitHubModalOpen: boolean;
   setIsGitHubModalOpen: (open: boolean) => void;
 }
@@ -566,6 +571,10 @@ export const DEFAULT_BRAND_CONFIG: BrandConfig = {
 const CRMContext = createContext<CRMContextType | undefined>(undefined);
 
 const LOCAL_STORAGE_PREFIX = 'swiftmynd_crm_';
+const AUTO_SAVE_ENABLED_KEY = 'swiftmynd_auto_save_enabled_v1';
+const AUTO_SAVE_SNAPSHOT_KEY = 'swiftmynd_auto_backup_snapshot_v1';
+const AUTO_SAVE_LAST_AT_KEY = 'swiftmynd_auto_backup_last_at_v1';
+const AUTO_SAVE_INTERVAL_MS = 30 * 60 * 1000;
 
 export const safeStorage = {
   getItem: (key: string): string | null => {
@@ -8417,6 +8426,191 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // الحفظ التلقائي كل 30 دقيقة (للحماية من نسيان الحفظ أو انقطاع الكهرباء)
+  const [autoSaveEnabled, setAutoSaveEnabledState] = useState<boolean>(() => {
+    const stored = safeStorage.getItem(AUTO_SAVE_ENABLED_KEY);
+    if (stored === 'false') return false;
+    return true;
+  });
+
+  const [lastAutoSaveAt, setLastAutoSaveAt] = useState<string | null>(() => {
+    return safeStorage.getItem(AUTO_SAVE_LAST_AT_KEY);
+  });
+
+  const setAutoSaveEnabled = useCallback((enabled: boolean) => {
+    setAutoSaveEnabledState(enabled);
+    safeStorage.setItem(AUTO_SAVE_ENABLED_KEY, enabled ? 'true' : 'false');
+  }, []);
+
+  const autoSaveContextRef = React.useRef({
+    getSystemBackupJson,
+    importSystemBackup,
+    flushPendingTasksOutbox,
+    flushPendingAttendanceOutbox,
+    currentUser,
+    serverSyncPayload: {
+      tasks,
+      deletedTasks,
+      team,
+      emails,
+      leads,
+      deletedLeadIds: deletedLeadIdsRef.current,
+      deals,
+      meetings,
+      brandConfig,
+      reports,
+      activities,
+      notifications,
+      clientRenewals,
+      marketingBoards,
+      attendanceRecords,
+      deletedMarketingCardIds,
+      deletedMarketingListIds,
+      seoTeamMemberIds,
+      seoExcelTemplate,
+      seoDailyEntries
+    }
+  });
+
+  autoSaveContextRef.current = {
+    getSystemBackupJson,
+    importSystemBackup,
+    flushPendingTasksOutbox,
+    flushPendingAttendanceOutbox,
+    currentUser,
+    serverSyncPayload: {
+      tasks,
+      deletedTasks,
+      team,
+      emails,
+      leads,
+      deletedLeadIds: deletedLeadIdsRef.current,
+      deals,
+      meetings,
+      brandConfig,
+      reports,
+      activities,
+      notifications,
+      clientRenewals,
+      marketingBoards,
+      attendanceRecords,
+      deletedMarketingCardIds,
+      deletedMarketingListIds,
+      seoTeamMemberIds,
+      seoExcelTemplate,
+      seoDailyEntries
+    }
+  };
+
+  const saveLocalRecoverySnapshot = useCallback((): { localSaved: boolean; savedAt: string } => {
+    const savedAt = new Date().toISOString();
+    let localSaved = false;
+    try {
+      const jsonStr = autoSaveContextRef.current.getSystemBackupJson();
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(AUTO_SAVE_SNAPSHOT_KEY, jsonStr);
+        window.localStorage.setItem(AUTO_SAVE_LAST_AT_KEY, savedAt);
+        localSaved = true;
+      }
+    } catch {
+      // Storage quota exceeded: keep timestamp only so outbox & server sync still proceed
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(AUTO_SAVE_SNAPSHOT_KEY);
+          window.localStorage.setItem(AUTO_SAVE_LAST_AT_KEY, savedAt);
+        }
+      } catch {}
+    }
+    return { localSaved, savedAt };
+  }, []);
+
+  const runAutoSaveNow = useCallback(async (): Promise<{
+    success: boolean;
+    savedAt: string;
+    serverSaved: boolean;
+    localSaved: boolean;
+  }> => {
+    const { localSaved, savedAt } = saveLocalRecoverySnapshot();
+    let serverSaved = false;
+
+    try {
+      await autoSaveContextRef.current.flushPendingTasksOutbox();
+    } catch {}
+    try {
+      await autoSaveContextRef.current.flushPendingAttendanceOutbox();
+    } catch {}
+
+    const activeUser = autoSaveContextRef.current.currentUser;
+    const isUserAdmin =
+      activeUser.accessLevel === 'admin' ||
+      activeUser.accessLevel === 'manager' ||
+      activeUser.id === 'user-1';
+
+    if (isUserAdmin && isInitialDataLoadedRef.current) {
+      try {
+        const res = await fetch(apiUrl('/api/data'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(autoSaveContextRef.current.serverSyncPayload)
+        });
+        serverSaved = res.ok;
+      } catch {
+        serverSaved = false;
+      }
+    }
+
+    if (localSaved || serverSaved) {
+      safeStorage.setItem(AUTO_SAVE_LAST_AT_KEY, savedAt);
+      setLastAutoSaveAt(savedAt);
+    }
+
+    return {
+      success: localSaved || serverSaved,
+      savedAt,
+      serverSaved,
+      localSaved
+    };
+  }, [saveLocalRecoverySnapshot]);
+
+  const restoreLastAutoSave = useCallback((): { success: boolean; message: string } => {
+    const raw = safeStorage.getItem(AUTO_SAVE_SNAPSHOT_KEY);
+    if (!raw) {
+      return {
+        success: false,
+        message: 'لا توجد نسخة تلقائية محلية محفوظة على هذا الجهاز للاسترجاع.'
+      };
+    }
+    return autoSaveContextRef.current.importSystemBackup(raw);
+  }, []);
+
+  useEffect(() => {
+    if (!autoSaveEnabled) return;
+    const intervalId = setInterval(() => {
+      void runAutoSaveNow();
+    }, AUTO_SAVE_INTERVAL_MS);
+    return () => clearInterval(intervalId);
+  }, [autoSaveEnabled, runAutoSaveNow]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleUnloadSafetySave = () => {
+      if (!autoSaveEnabled) return;
+      saveLocalRecoverySnapshot();
+      try {
+        void autoSaveContextRef.current.flushPendingTasksOutbox();
+      } catch {}
+      try {
+        void autoSaveContextRef.current.flushPendingAttendanceOutbox();
+      } catch {}
+    };
+    window.addEventListener('pagehide', handleUnloadSafetySave);
+    window.addEventListener('beforeunload', handleUnloadSafetySave);
+    return () => {
+      window.removeEventListener('pagehide', handleUnloadSafetySave);
+      window.removeEventListener('beforeunload', handleUnloadSafetySave);
+    };
+  }, [autoSaveEnabled, saveLocalRecoverySnapshot]);
+
   const unreadNotificationsCount = notifications.filter(n => !n.isRead).length;
   const unreadEmailsCount = emails.filter(m => m.folder === 'inbox' && !m.isRead).length;
   const isManagerUser = Boolean(
@@ -8715,6 +8909,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         exportSystemBackup,
         getSystemBackupJson,
         importSystemBackup,
+        autoSaveEnabled,
+        setAutoSaveEnabled,
+        lastAutoSaveAt,
+        runAutoSaveNow,
+        restoreLastAutoSave,
         isGitHubModalOpen,
         setIsGitHubModalOpen,
         updateCurrentProfile
