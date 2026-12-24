@@ -1252,3 +1252,149 @@ export interface SeoDailySheetEntry {
   updatedAt: string;
 }
 
+// ==================== 6. جناح العمليات والرقابة (السُلف، الإجازات، عروض الأسعار، الميزانيات، الاشتراكات، التسعير، الإغلاق) ====================
+
+export type LoanAdvanceType = 'loan' | 'custody'; // سلفة | عهدة
+export type LoanAdvanceStatus = 'pending' | 'approved' | 'rejected' | 'settled';
+
+export interface EmployeeLoanAdvance {
+  id: string;
+  memberId: string;
+  memberName: string;
+  type: LoanAdvanceType;
+  amount: number;
+  settledAmount: number;
+  currency: string;
+  deductMonth: string; // YYYY-MM
+  requestDate: string; // YYYY-MM-DD
+  reason: string;
+  status: LoanAdvanceStatus;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type LeaveRequestType =
+  | 'annual_leave'
+  | 'sick_leave'
+  | 'emergency_leave'
+  | 'late_permission'
+  | 'early_leave';
+
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface LeavePermissionRequest {
+  id: string;
+  memberId: string;
+  memberName: string;
+  type: LeaveRequestType;
+  date: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (for multi-day leaves)
+  hours?: number; // for late_permission / early_leave
+  isPaid: boolean;
+  reason: string;
+  status: LeaveRequestStatus;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  adminNote?: string;
+  syncedToAttendance?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface QuoteLineItem {
+  id: string;
+  title: string;
+  description?: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export type QuoteStatus = 'draft' | 'sent' | 'accepted' | 'rejected' | 'converted';
+
+export interface ClientQuote {
+  id: string;
+  quoteNumber: string; // e.g. QT-2026-001
+  clientName: string;
+  companyName: string;
+  phone?: string;
+  whatsappNumber?: string;
+  email?: string;
+  serviceName: string;
+  planCycle: ClientRenewal['planCycle'];
+  installmentCount: number;
+  currency: string;
+  items: QuoteLineItem[];
+  discountAmount: number;
+  subtotal: number;
+  totalAmount: number;
+  validUntil: string; // YYYY-MM-DD
+  paymentTerms: string;
+  notes?: string;
+  status: QuoteStatus;
+  convertedClientId?: string;
+  convertedContractId?: string;
+  createdTaskIds?: string[];
+  createdById?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ExpenseBudgetLimit {
+  id: string;
+  category: string; // matches CompanyExpense['category'] or custom
+  monthlyLimit: number;
+  currency: string;
+  alertThresholdPercent: number; // default 80
+  updatedAt: string;
+}
+
+export type SubscriptionBillingCycle = 'monthly' | 'yearly';
+export type SubscriptionStatus = 'active' | 'unused' | 'cancelled';
+
+export interface CompanySubscription {
+  id: string;
+  toolName: string;
+  category: 'أدوات التصميم' | 'ذكاء اصطناعي' | 'سيرفرات ودومينات' | 'تسويق وإعلانات' | 'إدارة وتواصل' | 'أخرى';
+  cost: number;
+  currency: string;
+  billingCycle: SubscriptionBillingCycle;
+  renewalDate: string; // YYYY-MM-DD
+  linkedClientIds: string[];
+  linkedClientNames?: string[];
+  accountEmail?: string;
+  status: SubscriptionStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface OffboardingChecklistItem {
+  id: string;
+  key: 'settle_balance' | 'revoke_access' | 'deliver_files' | 'close_tasks' | 'final_invoice' | 'custom';
+  label: string;
+  completed: boolean;
+  note?: string;
+}
+
+export interface ClientOffboardingRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  companyName?: string;
+  status: 'in_progress' | 'completed';
+  remainingBalanceSnapshot: number;
+  openTasksSnapshot: number;
+  items: OffboardingChecklistItem[];
+  finalNote?: string;
+  startedAt: string;
+  completedAt?: string;
+  updatedAt?: string;
+}
+
+

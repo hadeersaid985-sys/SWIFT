@@ -397,6 +397,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                     )}
                   </button>
 
+                  {/* 7b. طلبات السُلف والإجازات للموظف */}
+                  <button
+                    onClick={() => handleSelectTab('operations')}
+                    className={`w-full text-right flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                      activeTab === 'operations'
+                        ? 'bg-[#2563eb] text-white font-bold shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-[#24375a]/70'
+                    }`}
+                    title="السُلف والعُهد والإجازات"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Layers className="w-4 h-4 shrink-0 text-cyan-300" />
+                      {!isCollapsed && <span className="truncate">السُلف والإجازات</span>}
+                    </div>
+                  </button>
+
                   {/* 8. العملاء المحتملون (خاص بحسابات المبيعات وسيلز مثل مايبل) */}
                   {isSalesUser && (
                     <button
@@ -1103,6 +1119,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                       {!isCollapsed && <span>سجل الرواتب والحضور 🔒</span>}
                     </button>
                   )}
+
+                  <button
+                    onClick={() => handleSelectTab('operations')}
+                    className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'operations' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
+                    }`}
+                    title="مركز العمليات والرقابة (السُلف، الإجازات، عروض الأسعار، الميزانيات، الاشتراكات، التسعير، الإغلاق)"
+                  >
+                    <Layers className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'operations' ? 'text-white' : 'text-cyan-300'}`} />
+                    {!isCollapsed && <span>مركز العمليات والرقابة</span>}
+                  </button>
                 </div>
               )}
             </div>
@@ -1446,6 +1473,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                       </span>
                     </button>
 
+                    <button
+                      onClick={() => handleSelectTab('operations')}
+                      className={`w-full text-right flex items-center justify-between px-3 py-2.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                        activeTab === 'operations' ? 'bg-[#2563eb] text-white font-bold shadow-md' : 'text-slate-300 hover:bg-[#24375a]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Layers className="w-4 h-4 text-cyan-300 shrink-0" />
+                        <span className="truncate">السُلف والإجازات</span>
+                      </div>
+                    </button>
+
                     {/* العملاء المحتملون في قائمة الموبايل لموظف المبيعات */}
                     {isSalesUser && (
                       <button
@@ -1667,6 +1706,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                           <span>الرواتب والحضور 🔒</span>
                         </button>
                       )}
+                      <button
+                        onClick={() => handleSelectTab('operations')}
+                        className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs ${activeTab === 'operations' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1]'}`}
+                      >
+                        <Layers className="w-3.5 h-3.5 text-cyan-300" />
+                        <span>مركز العمليات والرقابة</span>
+                      </button>
                     </div>
                   </div>
 
