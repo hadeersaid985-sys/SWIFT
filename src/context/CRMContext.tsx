@@ -4617,7 +4617,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateTask = (id: string, updates: Partial<Task>) => {
-    let finalUpdates = { ...updates };
+    let finalUpdates: Partial<Task> = { ...updates };
     if (finalUpdates.assignedToId) {
       const canonId = getCanonicalUserId(finalUpdates.assignedToId);
       if (canonId && TEAM_ALIASES[canonId]) {
@@ -4626,6 +4626,33 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const existing = tasksRef.current.find(t => t.id === id) || tasks.find(t => t.id === id);
+
+    // Only strict Admin can modify task startDate, dueDate, or dueTime after creation
+    const isCurrentUserStrictAdmin =
+      currentUser.accessLevel === 'admin' ||
+      currentUser.id === 'user-1' ||
+      currentUser.id === 'user-admin';
+    if (existing && !isCurrentUserStrictAdmin) {
+      if ('startDate' in finalUpdates && finalUpdates.startDate !== existing.startDate) {
+        finalUpdates.startDate = existing.startDate;
+      }
+      if ('dueDate' in finalUpdates && finalUpdates.dueDate !== existing.dueDate) {
+        finalUpdates.dueDate = existing.dueDate;
+      }
+      if ('dueTime' in finalUpdates && finalUpdates.dueTime !== existing.dueTime) {
+        finalUpdates.dueTime = existing.dueTime;
+      }
+    }
+
+    // Ensure local edits always carry a strictly newer updatedAt BEFORE mergeTaskIntegrity,
+    // otherwise incomingMs (0) loses to existing.updatedAt and edits get overwritten by stale values.
+    const existingMs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+    const nowMs = Date.now();
+    const nextUpdatedAt = new Date(
+      Math.max(nowMs, Number.isFinite(existingMs) ? existingMs + 1 : nowMs)
+    ).toISOString();
+    finalUpdates.updatedAt = nextUpdatedAt;
+
     const updatedTaskObj = existing
       ? mergeTaskIntegrity(existing, finalUpdates)
       : sanitizeTaskIntegrity({ id, ...finalUpdates } as Task);
@@ -4643,12 +4670,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    updatedTaskObj.updatedAt = new Date().toISOString();
+    updatedTaskObj.updatedAt = nextUpdatedAt;
 
     lastLocalMutationTimeRef.current = Date.now();
     setTasks(prev => {
       const next = prev.map(task => (task.id === id ? { ...task, ...updatedTaskObj } : task));
       tasksRef.current = next;
+      persistCompactTasks(next);
       return next;
     });
 

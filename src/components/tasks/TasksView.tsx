@@ -227,10 +227,14 @@ export const TasksView: React.FC = () => {
   const [isDailyReportModalOpen, setIsDailyReportModalOpen] = useState(false);
 
   // Role Detection: Is current user Manager / Admin?
-  const isManager =
+  const isStrictAdmin =
     currentUser.accessLevel === 'admin' ||
-    currentUser.accessLevel === 'manager' ||
-    currentUser.id === 'user-1';
+    currentUser.id === 'user-1' ||
+    currentUser.id === 'user-admin';
+
+  const isManager =
+    isStrictAdmin ||
+    currentUser.accessLevel === 'manager';
 
   // Manager Scope Switcher: 'all' (all team tasks) vs 'my' (only manager's own tasks)
   const [managerScope, setManagerScope] = useState<'all' | 'my'>('all');
@@ -435,6 +439,23 @@ export const TasksView: React.FC = () => {
       showToast('يرجى إدخال عنوان المهمة');
       return;
     }
+
+    const existingTask = tasks.find(t => t.id === editingTaskId);
+
+    if (isStrictAdmin) {
+      if (!editFormData.dueDate) {
+        showToast('يرجى تحديد تاريخ التسليم النهائي');
+        return;
+      }
+      if (editFormData.startDate && editFormData.startDate > editFormData.dueDate) {
+        showToast('تاريخ البدء لا يمكن أن يكون بعد تاريخ التسليم النهائي');
+        return;
+      }
+    }
+
+    const finalStartDate = isStrictAdmin ? editFormData.startDate : (existingTask?.startDate ?? editFormData.startDate);
+    const finalDueDate = isStrictAdmin ? editFormData.dueDate : (existingTask?.dueDate ?? editFormData.dueDate);
+
     const selectedClient = clientRenewals.find(c => c.id === editFormData.clientRenewalId);
     const selectedAM = team.find(m => m.id === editFormData.accountManagerId);
     const targetMember = team.find(m => m.id === editFormData.assignedToId);
@@ -452,6 +473,8 @@ export const TasksView: React.FC = () => {
 
     updateTask(editingTaskId, {
       ...editFormData,
+      startDate: finalStartDate,
+      dueDate: finalDueDate,
       description: finalDesc,
       qualityRating: (editFormData.qualityRating || undefined) as any,
       reviewOutcome: (editFormData.reviewOutcome || undefined) as any,
@@ -4735,27 +4758,67 @@ export const TasksView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">تاريخ البدء</label>
-                      <input
-                        type="date"
-                        value={editFormData.startDate}
-                        onChange={e => setEditFormData(prev => ({ ...prev, startDate: e.target.value }))}
-                        className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-slate-800 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="flex items-center justify-between font-bold text-slate-700 mb-1">
+                          <span>تاريخ البدء</span>
+                          {!isStrictAdmin && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
+                              <Lock className="w-2.5 h-2.5" />
+                              للأدمن فقط
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="date"
+                          disabled={!isStrictAdmin}
+                          value={editFormData.startDate}
+                          onChange={e => {
+                            if (!isStrictAdmin) return;
+                            setEditFormData(prev => ({ ...prev, startDate: e.target.value }));
+                          }}
+                          className={`w-full p-2.5 border rounded-xl font-mono focus:outline-none ${
+                            isStrictAdmin
+                              ? 'bg-slate-50 border-slate-300 text-slate-800 focus:border-blue-500 cursor-pointer'
+                              : 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                          }`}
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">تاريخ التسليم النهائي *</label>
-                      <input
-                        type="date"
-                        required
-                        value={editFormData.dueDate}
-                        onChange={e => setEditFormData(prev => ({ ...prev, dueDate: e.target.value }))}
-                        className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-slate-800 focus:outline-none focus:border-blue-500"
-                      />
+                      <div>
+                        <label className="flex items-center justify-between font-bold text-slate-700 mb-1">
+                          <span>تاريخ التسليم النهائي *</span>
+                          {!isStrictAdmin && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
+                              <Lock className="w-2.5 h-2.5" />
+                              للأدمن فقط
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          disabled={!isStrictAdmin}
+                          value={editFormData.dueDate}
+                          onChange={e => {
+                            if (!isStrictAdmin) return;
+                            setEditFormData(prev => ({ ...prev, dueDate: e.target.value }));
+                          }}
+                          className={`w-full p-2.5 border rounded-xl font-mono focus:outline-none ${
+                            isStrictAdmin
+                              ? 'bg-slate-50 border-slate-300 text-slate-800 focus:border-blue-500 cursor-pointer'
+                              : 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                          }`}
+                        />
+                      </div>
                     </div>
+                    {!isStrictAdmin && (
+                      <p className="text-[11px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>تعديل تاريخ البدء وتاريخ التسليم النهائي متاح للأدمن فقط.</span>
+                      </p>
+                    )}
                   </div>
 
                   {isManager && (

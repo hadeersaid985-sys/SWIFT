@@ -317,4 +317,48 @@ test('reconcileAuthoritativeTasks removes stale/demo local tasks and keeps pendi
   assert.equal(shared.status, 'in_progress');
 });
 
+test('Task Completion Integrity - newer updatedAt allows updating startDate and dueDate on active and completed tasks', () => {
+  const existingActive: Task = {
+    id: 't-date-active',
+    title: 'تعديل موعد المهمة',
+    description: 'تفاصيل',
+    startDate: '2026-12-24',
+    dueDate: '2026-12-26',
+    assignedToId: 'user-aya',
+    priority: 'medium',
+    status: 'todo',
+    updatedAt: '2026-12-24T08:00:00.000Z',
+    category: 'تسويق',
+    subtasks: [],
+    timeLogs: [],
+    createdAt: '2026-12-24'
+  };
 
+  const editedActive = mergeTaskIntegrity(existingActive, {
+    startDate: '2026-12-25',
+    dueDate: '2026-12-30',
+    updatedAt: '2026-12-24T08:05:00.000Z'
+  });
+
+  assert.equal(editedActive.startDate, '2026-12-25');
+  assert.equal(editedActive.dueDate, '2026-12-30');
+  assert.equal(editedActive.title, 'تعديل موعد المهمة');
+
+  const existingDone: Task = {
+    ...existingActive,
+    id: 't-date-done',
+    status: 'completed',
+    completedAt: '2026-12-24'
+  };
+
+  const editedDone = mergeTaskIntegrity(existingDone, {
+    startDate: '2026-12-20',
+    dueDate: '2026-12-28',
+    updatedAt: '2026-12-24T08:10:00.000Z'
+  });
+
+  assert.equal(editedDone.startDate, '2026-12-20');
+  assert.equal(editedDone.dueDate, '2026-12-28');
+  assert.equal(editedDone.status, 'completed');
+  assert.equal(editedDone.isTimerRunning, false);
+});
