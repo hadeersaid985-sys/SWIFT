@@ -492,7 +492,7 @@ async function startServer() {
 
   // Health check
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    res.json({ status: 'ok', engine: 'node-express-sse', sseSupported: true, timestamp: new Date().toISOString() });
   });
 
   // Public Read-Only Client Shareable Status Portal (No login required; strictly allowlisted projection only)
@@ -532,7 +532,7 @@ async function startServer() {
     }
 
     res.write('retry: 2000\n\n');
-    res.write(`data: ${JSON.stringify({ type: 'CONNECTED', timestamp: new Date().toISOString() })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'CONNECTED', engine: 'node-express-sse', sseSupported: true, timestamp: new Date().toISOString() })}\n\n`);
 
     sseClients.add(res);
 
@@ -557,7 +557,7 @@ async function startServer() {
     try {
       const data = readCurrentData();
       const { financePinHash: _hiddenPinHash, adminAuditLogs: _hiddenAuditLogs, ...safeData } = data || {};
-      return res.json(safeData);
+      return res.json({ ...safeData, engine: 'node-express-sse', sseSupported: true });
     } catch (err: any) {
       console.error('Error in GET /api/data:', err);
       return res.status(500).json({ error: 'Failed to read data' });
@@ -1449,16 +1449,29 @@ async function startServer() {
     return arr.length > maxLen ? arr.slice(arr.length - maxLen) : arr;
   }
 
-  // Get Chat Messages and Channels (plus deletion tombstones for cross-device consistency)
-  app.get('/api/chat', (_req, res) => {
+  // Get Chat Messages and Channels (plus deletion tombstones & ?since= support for cross-device consistency)
+  app.get('/api/chat', (req, res) => {
     try {
       const data = readCurrentData();
+      const version = data.chatUpdatedAt || data.updatedAt || '';
+      const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+      if (since && version && since === version) {
+        return res.json({
+          unchanged: true,
+          engine: 'node-express-sse',
+          sseSupported: true,
+          chatUpdatedAt: version,
+          updatedAt: data.updatedAt
+        });
+      }
       return res.json({
+        engine: 'node-express-sse',
+        sseSupported: true,
         messages: data.chatMessages || [],
         channels: data.chatChannels || [],
         deletedMessageIds: Array.isArray(data.deletedChatMessageIds) ? data.deletedChatMessageIds : [],
         deletedChannelIds: Array.isArray(data.deletedChatChannelIds) ? data.deletedChatChannelIds : [],
-        chatUpdatedAt: data.chatUpdatedAt || data.updatedAt,
+        chatUpdatedAt: version,
         updatedAt: data.updatedAt
       });
     } catch (err: any) {
@@ -1758,7 +1771,9 @@ async function startServer() {
         channels.push(updated);
       }
 
+      const nowIso = new Date().toISOString();
       current.chatChannels = channels;
+      current.chatUpdatedAt = nowIso;
       if (Array.isArray(current.deletedChatChannelIds)) {
         current.deletedChatChannelIds = current.deletedChatChannelIds.filter((id: string) => id !== updated.id);
       }
@@ -1768,10 +1783,11 @@ async function startServer() {
         type: 'CHAT_CHANNEL_MUTATION',
         action: idx >= 0 ? 'update' : 'create',
         channel: idx >= 0 ? channels[idx] : updated,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, channel: idx >= 0 ? channels[idx] : updated });
+      return res.json({ success: true, channel: idx >= 0 ? channels[idx] : updated, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err: any) {
       console.error('Error in POST /api/chat/channels:', err);
       return res.status(500).json({ error: 'Failed to save chat channel' });
@@ -1794,16 +1810,19 @@ async function startServer() {
       if (removedMsgIds.length > 0) {
         current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, removedMsgIds, MAX_DELETED_MSG_TOMBSTONES);
       }
+      current.chatUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'CHAT_CHANNEL_MUTATION',
         action: 'delete',
         channelId,
+        removedMsgIds,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, channelId });
+      return res.json({ success: true, channelId, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err: any) {
       console.error('Error deleting chat channel:', err);
       return res.status(500).json({ error: 'Failed to delete chat channel' });
@@ -1852,6 +1871,7 @@ async function startServer() {
       }
 
       current.chatMessages = messages;
+      current.chatUpdatedAt = nowIso;
       saveData(current);
 
       console.log(`[SWIFTMYND] Chat message broadcast: "${savedMessage.senderName}" -> "${savedMessage.channelId || savedMessage.recipientId}"`);
@@ -1860,10 +1880,11 @@ async function startServer() {
       broadcastLiveSync({
         type: 'CHAT_MESSAGE',
         message: savedMessage,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, message: savedMessage });
+      return res.json({ success: true, message: savedMessage, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err: any) {
       console.error('Error saving chat message:', err);
       return res.status(500).json({ error: 'Failed to save chat message' });
@@ -1937,11 +1958,12 @@ async function startServer() {
           targetId,
           messageIds: updatedIds,
           readAt,
+          chatUpdatedAt: current.chatUpdatedAt,
           updatedAt: current.updatedAt
         });
       }
 
-      return res.json({ success: true, updatedCount: updatedIds.length, updatedIds, readAt });
+      return res.json({ success: true, updatedCount: updatedIds.length, updatedIds, readAt, chatUpdatedAt: current.chatUpdatedAt || current.updatedAt });
     } catch (err: any) {
       console.error('Error in /api/chat/read:', err);
       return res.status(500).json({ error: 'Failed to mark messages as read' });
@@ -1958,18 +1980,22 @@ async function startServer() {
       const messages: any[] = current.chatMessages || [];
       const msg = messages.find((m: any) => m.id === messageId);
       if (msg) {
+        const nowIso = new Date().toISOString();
         msg.reactions = reactions;
+        msg.updatedAt = nowIso;
+        current.chatUpdatedAt = nowIso;
         saveData(current);
 
         broadcastLiveSync({
           type: 'CHAT_REACTION',
           messageId,
           reactions,
+          chatUpdatedAt: current.chatUpdatedAt,
           updatedAt: current.updatedAt
         });
       }
 
-      return res.json({ success: true, messageId, reactions });
+      return res.json({ success: true, messageId, reactions, chatUpdatedAt: current.chatUpdatedAt || current.updatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to update reaction' });
     }
@@ -2001,6 +2027,7 @@ async function startServer() {
       msg.updatedAt = editedAt;
 
       current.chatMessages = messages;
+      current.chatUpdatedAt = editedAt;
       saveData(current);
       console.log(`[SWIFTMYND] Chat message edited: "${messageId}" by "${editorId}"`);
 
@@ -2010,10 +2037,11 @@ async function startServer() {
         text: cleanText,
         isEdited: true,
         editedAt,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: editedAt
       });
 
-      return res.json({ success: true, message: msg });
+      return res.json({ success: true, message: msg, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err: any) {
       console.error('Error editing chat message:', err);
       return res.status(500).json({ error: 'Failed to edit message' });
@@ -2029,15 +2057,17 @@ async function startServer() {
       const current = readCurrentData();
       current.chatMessages = (current.chatMessages || []).filter((m: any) => m.id !== messageId);
       current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, [messageId], MAX_DELETED_MSG_TOMBSTONES);
+      current.chatUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'CHAT_DELETE',
         messageId,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, messageId });
+      return res.json({ success: true, messageId, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to delete message' });
     }
@@ -2074,6 +2104,7 @@ async function startServer() {
         current.deletedChatMessageIds = appendTombstones(current.deletedChatMessageIds, removedIds, MAX_DELETED_MSG_TOMBSTONES);
       }
 
+      current.chatUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
@@ -2081,10 +2112,11 @@ async function startServer() {
         channelId,
         directPairKey,
         removedIds,
+        chatUpdatedAt: current.chatUpdatedAt,
         updatedAt: current.updatedAt
       });
 
-      return res.json({ success: true, removedCount: removedIds.length });
+      return res.json({ success: true, removedCount: removedIds.length, chatUpdatedAt: current.chatUpdatedAt });
     } catch (err) {
       return res.status(500).json({ error: 'Failed to clear chat' });
     }

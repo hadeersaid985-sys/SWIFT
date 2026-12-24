@@ -37,6 +37,7 @@ import {
   tripFirestoreCircuit
 } from './utils/firestoreResilience';
 import { isDemoTaskId, sanitizeTaskIntegrity } from './utils/taskCompletionIntegrity';
+import { isExternalApiConfigured } from './utils/apiConfig';
 
 // Initialize Firebase App
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -103,11 +104,13 @@ export function subscribeServerSyncMode(listener: (mode: ServerSyncMode) => void
  *   does Firestore fallback initialize (still honoring localStorage quota cooldown).
  */
 export function setServerSyncActive(active: boolean): void {
-  const nextMode: ServerSyncMode = active ? 'active' : 'fallback';
+  // When connected to an external Hostinger MySQL API backend, never fall back to Firebase Firestore
+  const forceHostBackend = isExternalApiConfigured();
+  const nextMode: ServerSyncMode = active || forceHostBackend ? 'active' : 'fallback';
   if (serverSyncMode === nextMode) return;
   serverSyncMode = nextMode;
 
-  if (active) {
+  if (nextMode === 'active') {
     teardownActiveSnapshots();
     if (!isFirestorePaused) {
       isFirestorePaused = true;
@@ -115,7 +118,11 @@ export function setServerSyncActive(active: boolean): void {
     }
     if (!loggedServerSyncNotice) {
       loggedServerSyncNotice = true;
-      console.info('[Sync] Live server API + SSE active; Firestore kept idle to preserve daily quota.');
+      console.info(
+        forceHostBackend
+          ? '[Sync] Hostinger API mode active; Firebase Firestore is disabled.'
+          : '[Sync] Live server API + SSE active; Firestore kept idle to preserve daily quota.'
+      );
     }
     connectionReadyPromise = Promise.resolve(false);
   } else {
@@ -179,6 +186,7 @@ function pauseFirestoreNetwork(reason: FirestoreCircuitReason, detail?: string):
 }
 
 function canUseFirestoreNow(): boolean {
+  if (isExternalApiConfigured()) return false;
   if (serverSyncMode !== 'fallback') return false;
   if (isFirestorePaused) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;

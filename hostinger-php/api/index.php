@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: strict-origin-when-cross-origin');
-header('Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate');
+header('Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
 header('Pragma: no-cache');
 header('Expires: 0');
 
@@ -27,26 +27,54 @@ function loadConfig(): array {
     exit;
 }
 
-function jsonOut(array $payload, int $status = 200): void {
-    http_response_code($status);
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    exit;
+function isOriginAllowed(string $origin, array $allowed): bool {
+    if ($origin === '') return false;
+    $normalizedOrigin = rtrim($origin, '/');
+    foreach ($allowed as $entry) {
+        if (!is_string($entry)) continue;
+        $normEntry = rtrim(trim($entry), '/');
+        if ($normEntry === '*' || $normEntry === $normalizedOrigin) {
+            return true;
+        }
+    }
+    // Always allow canonical production domains if allowed_origins was left minimal
+    $canonical = [
+        'https://tazkoraio.com',
+        'https://www.tazkoraio.com',
+    ];
+    if (in_array($normalizedOrigin, $canonical, true)) {
+        return true;
+    }
+    return false;
 }
 
 function applyCors(array $config): void {
-    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-    $allowed = $config['allowed_origins'] ?? [];
-    if ($origin !== '' && is_array($allowed) && in_array($origin, $allowed, true)) {
+    $origin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    $allowed = is_array($config['allowed_origins'] ?? null) ? $config['allowed_origins'] : [];
+    if ($origin !== '' && isOriginAllowed($origin, $allowed)) {
         header('Access-Control-Allow-Origin: ' . $origin);
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, Cache-Control, Pragma, X-Requested-With');
+        header('Access-Control-Allow-Headers: Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Pragma');
+        header('Access-Control-Max-Age: 86400');
     }
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
         http_response_code(204);
         exit;
     }
+}
+
+function jsonOut(array $payload, int $status = 200): void {
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($encoded === false) {
+        http_response_code(500);
+        echo '{"error":"JSON serialization failed."}';
+        exit;
+    }
+    echo $encoded;
+    exit;
 }
 
 $config = loadConfig();
@@ -77,7 +105,103 @@ function getDb(array $config): PDO {
 }
 
 function nowIso(): string {
-    return gmdate('Y-m-d\TH:i:s.000\Z');
+    $micro = sprintf('%03d', (int)floor((microtime(true) - floor(microtime(true))) * 1000));
+    return gmdate('Y-m-d\TH:i:s') . '.' . $micro . 'Z';
+}
+
+function isoToMs(?string $value): int {
+    if ($value === null || trim($value) === '') {
+        return 0;
+    }
+    $raw = trim($value);
+    if (is_numeric($raw)) {
+        return (int)$raw;
+    }
+    // Preserve milliseconds from ISO-8601 strings (PHP strtotime truncates fractional seconds)
+    if (preg_match('/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:?\d{2})?$/i', $raw, $m)) {
+        $tzPart = $m[3] ?? 'Z';
+        $baseStr = str_replace(' ', 'T', $m[1]) . $tzPart;
+        $ts = strtotime($baseStr);
+        if ($ts === false) {
+            return 0;
+        }
+        $frac = isset($m[2]) ? str_pad(substr($m[2], 0, 3), 3, '0', STR_PAD_RIGHT) : '000';
+        return ($ts * 1000) + (int)$frac;
+    }
+    $ts = strtotime($raw);
+    return $ts === false ? 0 : ($ts * 1000);
+}
+
+function isSameUserIdPhp(?string $idA, ?string $idB): bool {
+    if (!$idA || !$idB) return false;
+    if ($idA === $idB) return true;
+    $a = mb_strtolower(trim($idA), 'UTF-8');
+    $b = mb_strtolower(trim($idB), 'UTF-8');
+    if ($a === $b) return true;
+
+    static $aliases = [
+        'user-mariam' => ['user-mariam', 'user-1793097751331', 'user-1793016396281', 'mariam', 'مريم'],
+        'user-islam' => ['user-islam', 'user-1793025675186', 'user-1793016178916', 'islam', 'اسلام', 'إسلام'],
+        'user-roaa' => ['user-roaa', 'user-1793016462810', 'roaa', 'رواء'],
+        'user-eman' => ['user-eman', 'eman', 'eman ashraf', 'ايمان', 'إيمان'],
+        'user-aya' => ['user-aya', 'user-1793016503819', 'aya', 'aya gaber', 'آية', 'ايه', 'آيه'],
+        'user-yomna' => ['user-yomna', 'yomna', 'يمنى', 'يمنه'],
+        'user-amira' => ['user-amira', 'amira', 'اميرة', 'أميرة', 'اميره'],
+        'user-1' => ['user-1', 'user-admin', 'hadeer', 'hadeer said', 'هدير', 'هدير سعيد', 'admin'],
+    ];
+
+    foreach ($aliases as $list) {
+        if (in_array($a, $list, true) && in_array($b, $list, true)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function isSelfChatMessagePhp(array $msg, array $channels = []): bool {
+    if (!empty($msg['isSelfChat'])) return true;
+    $channelId = isset($msg['channelId']) ? (string)$msg['channelId'] : '';
+    $senderId = isset($msg['senderId']) ? (string)$msg['senderId'] : '';
+    $recipientId = isset($msg['recipientId']) ? (string)$msg['recipientId'] : '';
+    if ($channelId === '' && $senderId !== '' && $recipientId !== '' && isSameUserIdPhp($senderId, $recipientId)) {
+        return true;
+    }
+    if ($channelId !== '' && str_starts_with($channelId, 'self-')) {
+        return true;
+    }
+    if ($channelId !== '' && !empty($channels)) {
+        foreach ($channels as $ch) {
+            if (is_array($ch) && (string)($ch['id'] ?? '') === $channelId && !empty($ch['isSelfChat'])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function appendTombstones($existing, array $ids, int $maxLen = 1000): array {
+    $seen = [];
+    $out = [];
+    if (is_array($existing)) {
+        foreach ($existing as $id) {
+            $s = trim((string)$id);
+            if ($s !== '' && !isset($seen[$s])) {
+                $seen[$s] = true;
+                $out[] = $s;
+            }
+        }
+    }
+    foreach ($ids as $id) {
+        $s = trim((string)$id);
+        if ($s !== '' && !isset($seen[$s])) {
+            $seen[$s] = true;
+            $out[] = $s;
+        }
+    }
+    if (count($out) > $maxLen) {
+        $out = array_slice($out, -$maxLen);
+    }
+    return $out;
 }
 
 function readJsonBody(): array {
@@ -127,6 +251,7 @@ function readStore(PDO $pdo): array {
         'updatedAt' => '',
         'tasksUpdatedAt' => '',
         'attendanceUpdatedAt' => '',
+        'chatUpdatedAt' => '',
     ];
 
     foreach ($rows as $row) {
@@ -145,15 +270,20 @@ function writeStoreKeys(PDO $pdo, array $updates): void {
         'INSERT INTO `crm_store` (`store_key`, `json_value`, `updated_at`) VALUES (:k, :v, :u)
          ON DUPLICATE KEY UPDATE `json_value` = VALUES(`json_value`), `updated_at` = VALUES(`updated_at`)'
     );
+    $encodedPairs = [];
+    foreach ($updates as $key => $value) {
+        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($encoded === false) {
+            jsonOut(['error' => 'Failed to encode store key: ' . (string)$key], 500);
+        }
+        $encodedPairs[(string)$key] = $encoded;
+    }
+
     $pdo->beginTransaction();
     try {
-        foreach ($updates as $key => $value) {
-            $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            if ($encoded === false) {
-                continue;
-            }
+        foreach ($encodedPairs as $key => $encoded) {
             $stmt->execute([
-                ':k' => (string)$key,
+                ':k' => $key,
                 ':v' => $encoded,
                 ':u' => $ts,
             ]);
@@ -191,21 +321,265 @@ function mergeById(array $current, array $incoming, array $deletedIds = [], bool
             continue;
         }
         $prev = $map[$id];
-        $prevTs = isset($prev['updatedAt']) ? strtotime((string)$prev['updatedAt']) : 0;
-        $incTs = isset($item['updatedAt']) ? strtotime((string)$item['updatedAt']) : 0;
+        $prevTs = isoToMs(isset($prev['updatedAt']) ? (string)$prev['updatedAt'] : null);
+        $incTs = isoToMs(isset($item['updatedAt']) ? (string)$item['updatedAt'] : null);
         $merged = ($incTs >= $prevTs) ? array_merge($prev, $item) : array_merge($item, $prev);
         if ($preferCompleted) {
-            $prevDone = ($prev['status'] ?? '') === 'completed';
-            $incDone = ($item['status'] ?? '') === 'completed';
-            if ($prevDone && !$incDone && empty($item['explicitStatusRevert'])) {
+            $prevDone = ($prev['status'] ?? '') === 'completed' || !empty($prev['completedAt']);
+            $incDone = ($item['status'] ?? '') === 'completed' || !empty($item['completedAt']);
+            $explicitRevert = !empty($item['explicitStatusRevert']);
+            if (($prevDone || $incDone) && !$explicitRevert) {
                 $merged['status'] = 'completed';
-                $merged['completedAt'] = $prev['completedAt'] ?? nowIso();
-                unset($merged['timerStartedAt']);
+                $merged['completedAt'] = $item['completedAt'] ?? ($prev['completedAt'] ?? gmdate('Y-m-d'));
+                $merged['isTimerRunning'] = false;
+                $merged['isTimerPaused'] = false;
+                $merged['timerAccumulatedMs'] = 0;
+                $merged['explicitStatusRevert'] = false;
+                unset($merged['timerStartedAt'], $merged['timerLastResumedAt']);
+            } elseif ($explicitRevert && (!$prevDone || $incTs === 0 || $incTs >= $prevTs)) {
+                $incStatus = (string)($item['status'] ?? 'todo');
+                $merged['status'] = ($incStatus !== '' && $incStatus !== 'completed') ? $incStatus : 'todo';
+                unset($merged['completedAt'], $merged['timerStartedAt'], $merged['timerLastResumedAt']);
+                $merged['isTimerRunning'] = false;
+                $merged['isTimerPaused'] = false;
+                $merged['timerAccumulatedMs'] = 0;
+                $merged['explicitStatusRevert'] = true;
             }
         }
         $map[$id] = $merged;
     }
     return array_values($map);
+}
+
+function unionSubItemsById($first, $second): ?array {
+    if (!is_array($first) && !is_array($second)) return null;
+    $map = [];
+    foreach (is_array($first) ? $first : [] as $item) {
+        if (is_array($item) && !empty($item['id'])) {
+            $map[(string)$item['id']] = $item;
+        }
+    }
+    foreach (is_array($second) ? $second : [] as $item) {
+        if (is_array($item) && !empty($item['id'])) {
+            $id = (string)$item['id'];
+            $map[$id] = isset($map[$id]) ? array_merge($map[$id], $item) : $item;
+        }
+    }
+    return array_values($map);
+}
+
+function mergeTasksPhp(array $current, array $incoming, array $deletedIds = []): array {
+    $delSet = array_flip(array_map('strval', $deletedIds));
+    $map = [];
+    foreach ($current as $t) {
+        if (!is_array($t) || empty($t['id'])) continue;
+        $id = (string)$t['id'];
+        if (isset($delSet[$id]) || isDemoTaskId($id)) continue;
+        $map[$id] = $t;
+    }
+    foreach ($incoming as $t) {
+        if (!is_array($t) || empty($t['id'])) continue;
+        $id = (string)$t['id'];
+        if (isset($delSet[$id]) || isDemoTaskId($id)) continue;
+        if (!isset($map[$id])) {
+            $map[$id] = $t;
+            continue;
+        }
+        $prev = $map[$id];
+        $mergedList = mergeById([$prev], [$t], [], true);
+        $merged = $mergedList[0] ?? $t;
+        $logs = unionSubItemsById($prev['timeLogs'] ?? null, $t['timeLogs'] ?? null);
+        if ($logs !== null) $merged['timeLogs'] = $logs;
+        $comments = unionSubItemsById($prev['comments'] ?? null, $t['comments'] ?? null);
+        if ($comments !== null) $merged['comments'] = $comments;
+        $map[$id] = $merged;
+    }
+    return array_values($map);
+}
+
+function normalizeAttendanceMemberKey(array $rec): string {
+    $mid = strtolower(trim((string)($rec['memberId'] ?? '')));
+    if ($mid === 'user-1793097751331' || $mid === 'user-1793016396281' || $mid === 'mariam') {
+        return 'user-mariam';
+    }
+    if ($mid === 'user-1793025675186' || $mid === 'user-1793016178916' || $mid === 'islam') {
+        return 'user-islam';
+    }
+    if ($mid !== '') return $mid;
+    $code = strtolower(trim((string)($rec['employeeCode'] ?? '')));
+    if ($code !== '') return 'code:' . $code;
+    $name = strtolower(trim((string)($rec['memberName'] ?? '')));
+    return $name !== '' ? ('name:' . $name) : '';
+}
+
+function mergeAttendancePhp(array $current, array $incoming): array {
+    $map = [];
+    foreach (array_merge($current, $incoming) as $rec) {
+        if (!is_array($rec)) continue;
+        $date = trim((string)($rec['date'] ?? ''));
+        $memberKey = normalizeAttendanceMemberKey($rec);
+        $slot = ($date !== '' && $memberKey !== '') ? ($memberKey . '|' . $date) : (string)($rec['id'] ?? '');
+        if ($slot === '') continue;
+
+        if (!isset($map[$slot])) {
+            $map[$slot] = $rec;
+            continue;
+        }
+        $prev = $map[$slot];
+        $prevTs = isoToMs(isset($prev['updatedAt']) ? (string)$prev['updatedAt'] : null);
+        $incTs = isoToMs(isset($rec['updatedAt']) ? (string)$rec['updatedAt'] : null);
+        $winner = ($incTs >= $prevTs) ? array_merge($prev, $rec) : array_merge($rec, $prev);
+        if (!empty($rec['clearCheckOutTime']) && $incTs >= $prevTs) {
+            unset($winner['checkOutTime'], $winner['clearCheckOutTime']);
+        }
+        $map[$slot] = $winner;
+    }
+    return array_values($map);
+}
+
+function mergeChatChannelsPhp(array $base, array $incoming, array $deletedIds = []): array {
+    $delSet = array_flip(array_map('strval', $deletedIds));
+    $map = [];
+    foreach ($base as $c) {
+        if (!is_array($c) || empty($c['id'])) continue;
+        $id = (string)$c['id'];
+        if (isset($delSet[$id])) continue;
+        $map[$id] = $c;
+    }
+    foreach ($incoming as $c) {
+        if (!is_array($c) || empty($c['id'])) continue;
+        $id = (string)$c['id'];
+        if (isset($delSet[$id])) continue;
+        if (!isset($map[$id])) {
+            $map[$id] = $c;
+            continue;
+        }
+        $prev = $map[$id];
+        $prevTs = isoToMs((string)($prev['updatedAt'] ?? ($prev['createdAt'] ?? '')));
+        $nextTs = isoToMs((string)($c['updatedAt'] ?? ($c['createdAt'] ?? '')));
+        $map[$id] = ($nextTs >= $prevTs) ? array_merge($prev, $c) : array_merge($c, $prev);
+    }
+    return array_values($map);
+}
+
+function mergeChatMessagesPhp(array $base, array $incoming, array $deletedIds = []): array {
+    $delSet = array_flip(array_map('strval', $deletedIds));
+    $map = [];
+    foreach ($base as $m) {
+        if (!is_array($m) || empty($m['id'])) continue;
+        $id = (string)$m['id'];
+        if (isset($delSet[$id])) continue;
+        $map[$id] = $m;
+    }
+    foreach ($incoming as $m) {
+        if (!is_array($m) || empty($m['id'])) continue;
+        $id = (string)$m['id'];
+        if (isset($delSet[$id])) continue;
+        if (!isset($map[$id])) {
+            $map[$id] = $m;
+            continue;
+        }
+        $prev = $map[$id];
+        $senderId = (string)($prev['senderId'] ?? ($m['senderId'] ?? ''));
+
+        // Union readBy with alias deduplication so read receipts never regress
+        $mergedReadBy = [];
+        $rawReaders = array_merge(
+            is_array($prev['readBy'] ?? null) ? $prev['readBy'] : [],
+            is_array($m['readBy'] ?? null) ? $m['readBy'] : []
+        );
+        foreach ($rawReaders as $rid) {
+            $rStr = (string)$rid;
+            if ($rStr === '') continue;
+            $exists = false;
+            foreach ($mergedReadBy as $existingRid) {
+                if (isSameUserIdPhp($existingRid, $rStr)) {
+                    $exists = true;
+                    break;
+                }
+            }
+            if (!$exists) {
+                $mergedReadBy[] = $rStr;
+            }
+        }
+        if ($senderId !== '') {
+            $hasSender = false;
+            foreach ($mergedReadBy as $existingRid) {
+                if (isSameUserIdPhp($existingRid, $senderId)) {
+                    $hasSender = true;
+                    break;
+                }
+            }
+            if (!$hasSender) {
+                array_unshift($mergedReadBy, $senderId);
+            }
+        }
+
+        $mergedDetails = array_merge(
+            is_array($prev['readByDetails'] ?? null) ? $prev['readByDetails'] : [],
+            is_array($m['readByDetails'] ?? null) ? $m['readByDetails'] : []
+        );
+
+        $hasOtherReader = false;
+        foreach ($mergedReadBy as $rid) {
+            if ($senderId !== '' && !isSameUserIdPhp($rid, $senderId)) {
+                $hasOtherReader = true;
+                break;
+            }
+        }
+        if (!$hasOtherReader) {
+            foreach (array_keys($mergedDetails) as $dk) {
+                if ($senderId !== '' && !isSameUserIdPhp((string)$dk, $senderId)) {
+                    $hasOtherReader = true;
+                    break;
+                }
+            }
+        }
+
+        $isRead =
+            (($prev['status'] ?? '') === 'read') ||
+            (($m['status'] ?? '') === 'read') ||
+            $hasOtherReader;
+
+        $prevEditTs = isoToMs((string)($prev['editedAt'] ?? ($prev['updatedAt'] ?? '')));
+        $nextEditTs = isoToMs((string)($m['editedAt'] ?? ($m['updatedAt'] ?? '')));
+        $winner = ($prevEditTs > $nextEditTs) ? array_merge($m, $prev) : array_merge($prev, $m);
+
+        $anyEdited = !empty($prev['isEdited']) || !empty($m['isEdited']);
+        $latestEditedAt = null;
+        if (!empty($prev['editedAt']) && !empty($m['editedAt'])) {
+            $latestEditedAt = (isoToMs((string)$m['editedAt']) >= isoToMs((string)$prev['editedAt']))
+                ? (string)$m['editedAt']
+                : (string)$prev['editedAt'];
+        } else {
+            $latestEditedAt = $m['editedAt'] ?? ($prev['editedAt'] ?? null);
+        }
+
+        $merged = $winner;
+        if ($senderId !== '') {
+            $merged['senderId'] = $senderId;
+        }
+        if ($anyEdited) {
+            $merged['isEdited'] = true;
+        }
+        if ($latestEditedAt !== null && $latestEditedAt !== '') {
+            $merged['editedAt'] = $latestEditedAt;
+        }
+        $merged['readBy'] = $mergedReadBy;
+        $merged['readByDetails'] = $mergedDetails;
+        $merged['status'] = $isRead ? 'read' : (string)($winner['status'] ?? 'sent');
+        $readAtVal = $prev['readAt'] ?? ($m['readAt'] ?? null);
+        if ($readAtVal !== null && $readAtVal !== '') {
+            $merged['readAt'] = $readAtVal;
+        }
+        $map[$id] = $merged;
+    }
+
+    $result = array_values($map);
+    usort($result, function ($a, $b) {
+        return isoToMs((string)($a['timestamp'] ?? '')) <=> isoToMs((string)($b['timestamp'] ?? ''));
+    });
+    return $result;
 }
 
 function mergeNotifications(array $current, array $incoming, int $limit = 150): array {
@@ -240,26 +614,50 @@ function ensureUploadsDir(array $config): string {
     return $dir;
 }
 
+function getAllowedChatExts(): array {
+    return [
+        'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp',
+        'pdf', 'txt', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx',
+        'zip', 'rar',
+        'mp3', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'mp4', 'mov',
+    ];
+}
+
+function buildSafeUploadName(string $origName): array {
+    $allowedExts = getAllowedChatExts();
+    $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+    $safeExt = in_array($ext, $allowedExts, true) ? $ext : 'bin';
+    $safeName = time() . '-' . bin2hex(random_bytes(6)) . '.' . $safeExt;
+    $safeOrigName = substr((string)preg_replace('/[^\w.\-\x{0600}-\x{06FF} ]+/u', '_', $origName), 0, 120);
+    return ['safeName' => $safeName, 'safeOrigName' => $safeOrigName ?: $safeName, 'ext' => $ext];
+}
+
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $path = getRequestPath();
 
-// Public health endpoint (does not open DB if just checking routing? Check DB quickly to verify setup!)
+// Public health endpoint
 if ($method === 'GET' && $path === '/api/health') {
     $pdo = getDb($config);
     $pdo->query('SELECT 1');
     jsonOut([
         'status' => 'ok',
         'engine' => 'hostinger-php-mysql',
+        'sseSupported' => false,
         'timestamp' => nowIso(),
     ]);
 }
 
-// Lightweight SSE endpoint for shared hosting (closes quickly so PHP workers are never exhausted)
+// Lightweight SSE endpoint for shared hosting — explicitly reports sseSupported: false so clients switch to versioned polling without reconnect storms
 if ($method === 'GET' && $path === '/api/live-sync') {
     header('Content-Type: text/event-stream; charset=utf-8');
     header('X-Accel-Buffering: no');
-    echo "retry: 5000\n";
-    echo "data: " . json_encode(['type' => 'CONNECTED', 'timestamp' => nowIso()]) . "\n\n";
+    echo "retry: 30000\n";
+    echo 'data: ' . json_encode([
+        'type' => 'CONNECTED',
+        'engine' => 'hostinger-php-mysql',
+        'sseSupported' => false,
+        'timestamp' => nowIso(),
+    ]) . "\n\n";
     @ob_flush();
     @flush();
     exit;
@@ -309,20 +707,32 @@ if ($method === 'GET' && preg_match('#^/api/public/client-portal/([a-zA-Z0-9_-]{
     jsonOut(['error' => 'رابط متابعة العميل غير صالح أو غير مفعل'], 404);
 }
 
-// GET /api/data
+// GET /api/data (strip secret hashes & audit logs)
 if ($method === 'GET' && $path === '/api/data') {
-    jsonOut(readStore($pdo));
+    $data = readStore($pdo);
+    unset($data['financePinHash'], $data['adminAuditLogs']);
+    $data['engine'] = 'hostinger-php-mysql';
+    $data['sseSupported'] = false;
+    jsonOut($data);
 }
 
 // GET /api/tasks
 if ($method === 'GET' && $path === '/api/tasks') {
     $data = readStore($pdo);
-    $version = (string)($data['tasksUpdatedAt'] ?: ($data['updatedAt'] ?? ''));
+    $version = (string)(!empty($data['tasksUpdatedAt']) ? $data['tasksUpdatedAt'] : ($data['updatedAt'] ?? ''));
     $since = isset($_GET['since']) ? trim((string)$_GET['since']) : '';
     if ($since !== '' && $version !== '' && $since === $version) {
-        jsonOut(['unchanged' => true, 'updatedAt' => $data['updatedAt'] ?? '', 'tasksUpdatedAt' => $version]);
+        jsonOut([
+            'unchanged' => true,
+            'engine' => 'hostinger-php-mysql',
+            'sseSupported' => false,
+            'updatedAt' => $data['updatedAt'] ?? '',
+            'tasksUpdatedAt' => $version,
+        ]);
     }
     jsonOut([
+        'engine' => 'hostinger-php-mysql',
+        'sseSupported' => false,
         'tasks' => $data['tasks'] ?? [],
         'deletedTasks' => $data['deletedTasks'] ?? [],
         'notifications' => $data['notifications'] ?? [],
@@ -356,7 +766,14 @@ if ($method === 'POST' && $path === '/api/tasks') {
         is_array($data['deletedTasks'] ?? null) ? $data['deletedTasks'] : [],
         fn($d) => is_array($d) && (string)($d['id'] ?? '') !== $taskId
     ));
-    $tasks = mergeById(is_array($data['tasks'] ?? null) ? $data['tasks'] : [], [$task], [], true);
+    $tasks = mergeTasksPhp(is_array($data['tasks'] ?? null) ? $data['tasks'] : [], [$task], []);
+    $savedTask = $task;
+    foreach ($tasks as $item) {
+        if (is_array($item) && (string)($item['id'] ?? '') === $taskId) {
+            $savedTask = $item;
+            break;
+        }
+    }
     $updates = [
         'tasks' => $tasks,
         'deletedTasks' => $deleted,
@@ -375,7 +792,7 @@ if ($method === 'POST' && $path === '/api/tasks') {
         $updates['activities'] = array_slice($acts, 0, 200);
     }
     writeStoreKeys($pdo, $updates);
-    jsonOut(['success' => true, 'task' => $task, 'tasksUpdatedAt' => $ts]);
+    jsonOut(['success' => true, 'task' => $savedTask, 'tasksUpdatedAt' => $ts, 'tasksCount' => count($tasks)]);
 }
 
 // POST /api/tasks/delete or DELETE /api/tasks/{id}
@@ -384,7 +801,7 @@ if (
     ($method === 'DELETE' && preg_match('#^/api/tasks/([^/]+)$#', $path, $dm))
 ) {
     $body = readJsonBody();
-    $taskId = (string)($dm[1] ?? ($body['taskId'] ?? ($body['id'] ?? '')));
+    $taskId = urldecode((string)($dm[1] ?? ($body['taskId'] ?? ($body['id'] ?? ''))));
     if ($taskId === '') jsonOut(['error' => 'taskId required'], 400);
 
     $data = readStore($pdo);
@@ -468,7 +885,7 @@ if ($method === 'POST' && $path === '/api/tasks/restore') {
     $tasks = is_array($data['tasks'] ?? null) ? $data['tasks'] : [];
     if ($restored !== null) {
         $restored['updatedAt'] = $ts;
-        $tasks = mergeById($tasks, [$restored], [], false);
+        $tasks = mergeTasksPhp($tasks, [$restored], []);
     }
     writeStoreKeys($pdo, [
         'tasks' => $tasks,
@@ -523,14 +940,15 @@ if ($method === 'POST' && $path === '/api/tasks/comment') {
 // GET / POST / DELETE /api/attendance
 if ($method === 'GET' && $path === '/api/attendance') {
     $data = readStore($pdo);
-    $version = (string)($data['attendanceUpdatedAt'] ?: ($data['updatedAt'] ?? ''));
+    $version = (string)(!empty($data['attendanceUpdatedAt']) ? $data['attendanceUpdatedAt'] : ($data['updatedAt'] ?? ''));
     $since = isset($_GET['since']) ? trim((string)$_GET['since']) : '';
     if ($since !== '' && $version !== '' && $since === $version) {
-        jsonOut(['unchanged' => true, 'attendanceUpdatedAt' => $version]);
+        jsonOut(['unchanged' => true, 'attendanceUpdatedAt' => $version, 'updatedAt' => $data['updatedAt'] ?? '']);
     }
     jsonOut([
         'attendanceRecords' => $data['attendanceRecords'] ?? [],
         'attendanceUpdatedAt' => $version,
+        'updatedAt' => $data['updatedAt'] ?? '',
     ]);
 }
 if ($method === 'POST' && $path === '/api/attendance') {
@@ -540,16 +958,22 @@ if ($method === 'POST' && $path === '/api/attendance') {
     $data = readStore($pdo);
     $ts = nowIso();
     foreach ($incoming as &$r) {
-        if (is_array($r)) $r['updatedAt'] = $r['updatedAt'] ?? $ts;
+        if (is_array($r)) {
+            $r['updatedAt'] = $r['updatedAt'] ?? $ts;
+            if (empty($r['id'])) {
+                $r['id'] = 'att-' . time() . '-' . bin2hex(random_bytes(2));
+            }
+        }
     }
     unset($r);
-    $merged = mergeById(is_array($data['attendanceRecords'] ?? null) ? $data['attendanceRecords'] : [], $incoming);
+    $merged = mergeAttendancePhp(is_array($data['attendanceRecords'] ?? null) ? $data['attendanceRecords'] : [], $incoming);
     writeStoreKeys($pdo, [
         'attendanceRecords' => $merged,
         'attendanceUpdatedAt' => $ts,
+        'tasksUpdatedAt' => $ts,
         'updatedAt' => $ts,
     ]);
-    jsonOut(['success' => true, 'attendanceRecords' => $merged, 'attendanceUpdatedAt' => $ts]);
+    jsonOut(['success' => true, 'attendanceRecords' => $merged, 'attendanceUpdatedAt' => $ts, 'updatedAt' => $ts]);
 }
 if ($method === 'DELETE' && preg_match('#^/api/attendance/([^/]+)$#', $path, $am)) {
     $id = urldecode($am[1]);
@@ -559,14 +983,14 @@ if ($method === 'DELETE' && preg_match('#^/api/attendance/([^/]+)$#', $path, $am
         is_array($data['attendanceRecords'] ?? null) ? $data['attendanceRecords'] : [],
         fn($r) => is_array($r) && (string)($r['id'] ?? '') !== $id
     ));
-    writeStoreKeys($pdo, ['attendanceRecords' => $filtered, 'attendanceUpdatedAt' => $ts, 'updatedAt' => $ts]);
-    jsonOut(['success' => true, 'attendanceRecords' => $filtered]);
+    writeStoreKeys($pdo, ['attendanceRecords' => $filtered, 'attendanceUpdatedAt' => $ts, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    jsonOut(['success' => true, 'attendanceRecords' => $filtered, 'attendanceUpdatedAt' => $ts]);
 }
 
 // Generic simple collections: renewals, leads, meetings
 if ($method === 'GET' && $path === '/api/renewals') {
     $data = readStore($pdo);
-    jsonOut(['clientRenewals' => $data['clientRenewals'] ?? []]);
+    jsonOut(['clientRenewals' => $data['clientRenewals'] ?? [], 'updatedAt' => $data['updatedAt'] ?? '']);
 }
 if ($method === 'POST' && $path === '/api/renewals') {
     $body = readJsonBody();
@@ -575,24 +999,25 @@ if ($method === 'POST' && $path === '/api/renewals') {
     $list = is_array($body['clientRenewals'] ?? null)
         ? $body['clientRenewals']
         : mergeById(is_array($data['clientRenewals'] ?? null) ? $data['clientRenewals'] : [], is_array($body['renewal'] ?? null) ? [$body['renewal']] : []);
-    writeStoreKeys($pdo, ['clientRenewals' => $list, 'updatedAt' => $ts]);
-    jsonOut(['success' => true, 'clientRenewals' => $list]);
+    writeStoreKeys($pdo, ['clientRenewals' => $list, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    jsonOut(['success' => true, 'clientRenewals' => $list, 'updatedAt' => $ts]);
 }
 if ($method === 'POST' && $path === '/api/renewals/delete') {
     $body = readJsonBody();
     $id = (string)($body['renewalId'] ?? ($body['id'] ?? ''));
     $data = readStore($pdo);
+    $ts = nowIso();
     $list = array_values(array_filter(
         is_array($data['clientRenewals'] ?? null) ? $data['clientRenewals'] : [],
         fn($r) => is_array($r) && (string)($r['id'] ?? '') !== $id
     ));
-    writeStoreKeys($pdo, ['clientRenewals' => $list, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'clientRenewals' => $list]);
+    writeStoreKeys($pdo, ['clientRenewals' => $list, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    jsonOut(['success' => true, 'clientRenewals' => $list, 'updatedAt' => $ts]);
 }
 
 if ($method === 'GET' && $path === '/api/leads') {
     $data = readStore($pdo);
-    jsonOut(['leads' => $data['leads'] ?? [], 'deletedLeadIds' => $data['deletedLeadIds'] ?? []]);
+    jsonOut(['leads' => $data['leads'] ?? [], 'deletedLeadIds' => $data['deletedLeadIds'] ?? [], 'updatedAt' => $data['updatedAt'] ?? '']);
 }
 if ($method === 'POST' && $path === '/api/leads') {
     $body = readJsonBody();
@@ -602,55 +1027,71 @@ if ($method === 'POST' && $path === '/api/leads') {
     if (is_array($body['lead'] ?? null) && !empty($body['lead']['id'])) {
         $lid = (string)$body['lead']['id'];
         $delIds = array_values(array_filter($delIds, fn($x) => (string)$x !== $lid));
+        $body['lead']['updatedAt'] = $body['lead']['updatedAt'] ?? $ts;
     }
     $list = is_array($body['leads'] ?? null)
-        ? $body['leads']
+        ? array_values(array_filter($body['leads'], fn($l) => is_array($l) && !empty($l['id']) && !in_array((string)$l['id'], $delIds, true)))
         : mergeById(is_array($data['leads'] ?? null) ? $data['leads'] : [], is_array($body['lead'] ?? null) ? [$body['lead']] : [], $delIds);
-    writeStoreKeys($pdo, ['leads' => $list, 'deletedLeadIds' => $delIds, 'updatedAt' => $ts]);
-    jsonOut(['success' => true, 'leads' => $list, 'deletedLeadIds' => $delIds]);
+    $updates = ['leads' => $list, 'deletedLeadIds' => $delIds, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts];
+    if (!empty($body['notifications']) && is_array($body['notifications'])) {
+        $updates['notifications'] = mergeNotifications(is_array($data['notifications'] ?? null) ? $data['notifications'] : [], $body['notifications']);
+    }
+    writeStoreKeys($pdo, $updates);
+    jsonOut(['success' => true, 'leads' => $list, 'deletedLeadIds' => $delIds, 'updatedAt' => $ts]);
 }
 if (
     ($method === 'POST' && $path === '/api/leads/delete') ||
     ($method === 'DELETE' && preg_match('#^/api/leads/([^/]+)$#', $path, $lm))
 ) {
     $body = readJsonBody();
-    $id = (string)($lm[1] ?? ($body['leadId'] ?? ($body['id'] ?? '')));
+    $id = urldecode((string)($lm[1] ?? ($body['leadId'] ?? ($body['id'] ?? ''))));
     $data = readStore($pdo);
-    $delIds = array_values(array_unique(array_merge(is_array($data['deletedLeadIds'] ?? null) ? $data['deletedLeadIds'] : [], [$id])));
+    $ts = nowIso();
+    $delIds = appendTombstones($data['deletedLeadIds'] ?? [], [$id], 1000);
+    $delSet = array_flip($delIds);
     $list = array_values(array_filter(
         is_array($data['leads'] ?? null) ? $data['leads'] : [],
-        fn($l) => is_array($l) && (string)($l['id'] ?? '') !== $id
+        fn($l) => is_array($l) && !isset($delSet[(string)($l['id'] ?? '')])
     ));
-    writeStoreKeys($pdo, ['leads' => $list, 'deletedLeadIds' => $delIds, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'leads' => $list, 'deletedLeadIds' => $delIds]);
+    writeStoreKeys($pdo, ['leads' => $list, 'deletedLeadIds' => $delIds, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    jsonOut(['success' => true, 'leads' => $list, 'deletedLeadIds' => $delIds, 'updatedAt' => $ts]);
 }
 
 if ($method === 'GET' && $path === '/api/meetings') {
     $data = readStore($pdo);
-    jsonOut(['meetings' => $data['meetings'] ?? []]);
+    jsonOut(['meetings' => $data['meetings'] ?? [], 'updatedAt' => $data['updatedAt'] ?? '']);
 }
 if ($method === 'POST' && $path === '/api/meetings') {
     $body = readJsonBody();
     $data = readStore($pdo);
+    $ts = nowIso();
+    if (is_array($body['meeting'] ?? null)) {
+        $body['meeting']['updatedAt'] = $body['meeting']['updatedAt'] ?? $ts;
+    }
     $list = is_array($body['meetings'] ?? null)
         ? $body['meetings']
         : mergeById(is_array($data['meetings'] ?? null) ? $data['meetings'] : [], is_array($body['meeting'] ?? null) ? [$body['meeting']] : []);
-    writeStoreKeys($pdo, ['meetings' => $list, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'meetings' => $list]);
+    $updates = ['meetings' => $list, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts];
+    if (!empty($body['notifications']) && is_array($body['notifications'])) {
+        $updates['notifications'] = mergeNotifications(is_array($data['notifications'] ?? null) ? $data['notifications'] : [], $body['notifications']);
+    }
+    writeStoreKeys($pdo, $updates);
+    jsonOut(['success' => true, 'meetings' => $list, 'updatedAt' => $ts]);
 }
 if (
     ($method === 'POST' && $path === '/api/meetings/delete') ||
     ($method === 'DELETE' && preg_match('#^/api/meetings/([^/]+)$#', $path, $mm))
 ) {
     $body = readJsonBody();
-    $id = (string)($mm[1] ?? ($body['meetingId'] ?? ($body['id'] ?? '')));
+    $id = urldecode((string)($mm[1] ?? ($body['meetingId'] ?? ($body['id'] ?? ''))));
     $data = readStore($pdo);
+    $ts = nowIso();
     $list = array_values(array_filter(
         is_array($data['meetings'] ?? null) ? $data['meetings'] : [],
         fn($m) => is_array($m) && (string)($m['id'] ?? '') !== $id
     ));
-    writeStoreKeys($pdo, ['meetings' => $list, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'meetings' => $list]);
+    writeStoreKeys($pdo, ['meetings' => $list, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    jsonOut(['success' => true, 'meetings' => $list, 'updatedAt' => $ts]);
 }
 
 // Marketing deletions
@@ -658,7 +1099,7 @@ if ($method === 'POST' && $path === '/api/marketing/delete-card') {
     $body = readJsonBody();
     $cardId = (string)($body['cardId'] ?? '');
     $data = readStore($pdo);
-    $del = array_values(array_unique(array_merge(is_array($data['deletedMarketingCardIds'] ?? null) ? $data['deletedMarketingCardIds'] : [], [$cardId])));
+    $del = appendTombstones($data['deletedMarketingCardIds'] ?? [], [$cardId], 1000);
     writeStoreKeys($pdo, ['deletedMarketingCardIds' => $del, 'updatedAt' => nowIso()]);
     jsonOut(['success' => true, 'deletedMarketingCardIds' => $del]);
 }
@@ -666,7 +1107,7 @@ if ($method === 'POST' && $path === '/api/marketing/delete-list') {
     $body = readJsonBody();
     $listId = (string)($body['listId'] ?? '');
     $data = readStore($pdo);
-    $del = array_values(array_unique(array_merge(is_array($data['deletedMarketingListIds'] ?? null) ? $data['deletedMarketingListIds'] : [], [$listId])));
+    $del = appendTombstones($data['deletedMarketingListIds'] ?? [], [$listId], 1000);
     writeStoreKeys($pdo, ['deletedMarketingListIds' => $del, 'updatedAt' => nowIso()]);
     jsonOut(['success' => true, 'deletedMarketingListIds' => $del]);
 }
@@ -675,23 +1116,41 @@ if ($method === 'POST' && $path === '/api/marketing/delete-list') {
 if ($method === 'DELETE' && preg_match('#^/api/team/([^/]+)$#', $path, $tm)) {
     $id = urldecode($tm[1]);
     $data = readStore($pdo);
-    $del = array_values(array_unique(array_merge(is_array($data['deletedTeamMemberIds'] ?? null) ? $data['deletedTeamMemberIds'] : [], [$id])));
+    $ts = nowIso();
+    $del = appendTombstones($data['deletedTeamMemberIds'] ?? [], [$id], 500);
     $team = array_values(array_filter(
         is_array($data['team'] ?? null) ? $data['team'] : [],
         fn($m) => is_array($m) && (string)($m['id'] ?? '') !== $id
     ));
-    writeStoreKeys($pdo, ['team' => $team, 'deletedTeamMemberIds' => $del, 'updatedAt' => nowIso()]);
+    writeStoreKeys($pdo, ['team' => $team, 'deletedTeamMemberIds' => $del, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
     jsonOut(['success' => true, 'team' => $team]);
 }
 if ($method === 'POST' && $path === '/api/profile') {
     $body = readJsonBody();
-    $member = $body['member'] ?? ($body['user'] ?? $body);
-    if (!is_array($member) || empty($member['id'])) {
-        jsonOut(['error' => 'member id required'], 400);
-    }
+    $member = $body['member'] ?? ($body['user'] ?? null);
     $data = readStore($pdo);
-    $team = mergeById(is_array($data['team'] ?? null) ? $data['team'] : [], [$member]);
-    writeStoreKeys($pdo, ['team' => $team, 'updatedAt' => nowIso()]);
+    $ts = nowIso();
+    $team = is_array($data['team'] ?? null) ? $data['team'] : [];
+    if (is_array($member) && !empty($member['id'])) {
+        $member['updatedAt'] = $member['updatedAt'] ?? $ts;
+        $team = mergeById($team, [$member]);
+    } elseif (!empty($body['updates']) && is_array($body['updates'])) {
+        $memberId = (string)($body['memberId'] ?? '');
+        $username = strtolower(trim((string)($body['username'] ?? '')));
+        foreach ($team as &$m) {
+            if (!is_array($m)) continue;
+            $matchId = $memberId !== '' && (string)($m['id'] ?? '') === $memberId;
+            $matchUser = $username !== '' && strtolower(trim((string)($m['username'] ?? ''))) === $username;
+            if ($matchId || $matchUser) {
+                $m = array_merge($m, $body['updates'], ['updatedAt' => $ts]);
+                break;
+            }
+        }
+        unset($m);
+    } else {
+        jsonOut(['error' => 'member id or updates required'], 400);
+    }
+    writeStoreKeys($pdo, ['team' => $team, 'tasksUpdatedAt' => $ts, 'updatedAt' => $ts]);
     jsonOut(['success' => true, 'team' => $team]);
 }
 
@@ -702,6 +1161,7 @@ if ($method === 'GET' && $path === '/api/seo-reports') {
         'seoTeamMemberIds' => $data['seoTeamMemberIds'] ?? [],
         'seoExcelTemplate' => $data['seoExcelTemplate'] ?? null,
         'seoDailyEntries' => $data['seoDailyEntries'] ?? [],
+        'updatedAt' => $data['updatedAt'] ?? '',
     ]);
 }
 if ($method === 'POST' && $path === '/api/seo-reports') {
@@ -728,124 +1188,548 @@ if ($method === 'POST' && $path === '/api/seo-reports') {
     jsonOut(['success' => true, 'seoDailyEntries' => $entries]);
 }
 
-// Chat API
+// ==================== CHAT API (Full Parity with Node/Express server.ts) ====================
+
 if ($method === 'GET' && $path === '/api/chat') {
     $data = readStore($pdo);
+    $version = (string)(!empty($data['chatUpdatedAt']) ? $data['chatUpdatedAt'] : ($data['updatedAt'] ?? ''));
+    $since = isset($_GET['since']) ? trim((string)$_GET['since']) : '';
+    if ($since !== '' && $version !== '' && $since === $version) {
+        jsonOut([
+            'unchanged' => true,
+            'engine' => 'hostinger-php-mysql',
+            'sseSupported' => false,
+            'chatUpdatedAt' => $version,
+            'updatedAt' => $data['updatedAt'] ?? '',
+        ]);
+    }
     jsonOut([
-        'messages' => $data['chatMessages'] ?? [],
-        'channels' => $data['chatChannels'] ?? [],
-        'deletedMessageIds' => $data['deletedChatMessageIds'] ?? [],
-        'deletedChannelIds' => $data['deletedChatChannelIds'] ?? [],
+        'engine' => 'hostinger-php-mysql',
+        'sseSupported' => false,
+        'messages' => is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [],
+        'channels' => is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [],
+        'deletedMessageIds' => is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : [],
+        'deletedChannelIds' => is_array($data['deletedChatChannelIds'] ?? null) ? $data['deletedChatChannelIds'] : [],
+        'chatUpdatedAt' => $version,
+        'updatedAt' => $data['updatedAt'] ?? '',
     ]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/sync') {
     $body = readJsonBody();
     $data = readStore($pdo);
     $delMsgs = is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : [];
     $delChs = is_array($data['deletedChatChannelIds'] ?? null) ? $data['deletedChatChannelIds'] : [];
-    $msgs = mergeById(is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [], is_array($body['messages'] ?? null) ? $body['messages'] : [], $delMsgs);
-    $chs = mergeById(is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [], is_array($body['channels'] ?? null) ? $body['channels'] : [], $delChs);
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'chatChannels' => $chs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'messages' => $msgs, 'channels' => $chs]);
+    $delMsgSet = array_flip(array_map('strval', $delMsgs));
+    $delChSet = array_flip(array_map('strval', $delChs));
+
+    $prevMsgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $prevChs = is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [];
+    $prevMsgIds = [];
+    foreach ($prevMsgs as $pm) {
+        if (is_array($pm) && !empty($pm['id'])) $prevMsgIds[(string)$pm['id']] = true;
+    }
+    $prevChIds = [];
+    foreach ($prevChs as $pc) {
+        if (is_array($pc) && !empty($pc['id'])) $prevChIds[(string)$pc['id']] = true;
+    }
+
+    $incomingMsgs = array_values(array_filter(
+        is_array($body['messages'] ?? null) ? $body['messages'] : [],
+        function ($m) use ($delMsgSet) {
+            if (!is_array($m) || empty($m['id'])) return false;
+            $id = (string)$m['id'];
+            if (isset($delMsgSet[$id])) return false;
+            return !empty($m['text']) || (is_array($m['attachments'] ?? null) && count($m['attachments']) > 0);
+        }
+    ));
+    $incomingChs = array_values(array_filter(
+        is_array($body['channels'] ?? null) ? $body['channels'] : [],
+        function ($c) use ($delChSet) {
+            if (!is_array($c) || empty($c['id']) || empty($c['name'])) return false;
+            return !isset($delChSet[(string)$c['id']]);
+        }
+    ));
+
+    $mergedMsgs = mergeChatMessagesPhp($prevMsgs, $incomingMsgs, $delMsgs);
+    $mergedChs = mergeChatChannelsPhp($prevChs, $incomingChs, $delChs);
+
+    $addedMsgs = 0;
+    foreach ($mergedMsgs as $mm) {
+        if (is_array($mm) && !empty($mm['id']) && !isset($prevMsgIds[(string)$mm['id']])) $addedMsgs++;
+    }
+    $addedChs = 0;
+    foreach ($mergedChs as $mc) {
+        if (is_array($mc) && !empty($mc['id']) && !isset($prevChIds[(string)$mc['id']])) $addedChs++;
+    }
+
+    $changed =
+        $addedMsgs > 0 ||
+        $addedChs > 0 ||
+        json_encode($prevMsgs) !== json_encode($mergedMsgs) ||
+        json_encode($prevChs) !== json_encode($mergedChs);
+
+    $version = (string)(!empty($data['chatUpdatedAt']) ? $data['chatUpdatedAt'] : ($data['updatedAt'] ?? ''));
+    if ($changed) {
+        $version = nowIso();
+        writeStoreKeys($pdo, [
+            'chatMessages' => $mergedMsgs,
+            'chatChannels' => $mergedChs,
+            'chatUpdatedAt' => $version,
+            'updatedAt' => $version,
+        ]);
+    }
+
+    jsonOut([
+        'success' => true,
+        'addedMessages' => $addedMsgs,
+        'addedChannels' => $addedChs,
+        'messages' => $mergedMsgs,
+        'channels' => $mergedChs,
+        'deletedMessageIds' => $delMsgs,
+        'deletedChannelIds' => $delChs,
+        'chatUpdatedAt' => $version,
+        'updatedAt' => $version,
+    ]);
 }
+
 if ($method === 'POST' && $path === '/api/chat') {
     $body = readJsonBody();
     $msg = $body['message'] ?? $body;
-    if (!is_array($msg) || empty($msg['id'])) jsonOut(['error' => 'message id required'], 400);
+    if (
+        !is_array($msg) ||
+        empty($msg['id']) ||
+        (empty($msg['text']) && (!is_array($msg['attachments'] ?? null) || count($msg['attachments']) === 0))
+    ) {
+        jsonOut(['error' => 'Valid chat message required'], 400);
+    }
+
     $data = readStore($pdo);
-    $delMsgs = is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : [];
-    $msgs = mergeById(is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [], [$msg], $delMsgs);
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'message' => $msg]);
+    $ts = nowIso();
+    $msgId = (string)$msg['id'];
+    $channels = is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [];
+    $isSelf = isSelfChatMessagePhp($msg, $channels);
+    $msg['status'] = $isSelf ? 'read' : (string)($msg['status'] ?? 'sent');
+    $msg['updatedAt'] = $msg['updatedAt'] ?? $ts;
+    if (!is_array($msg['readBy'] ?? null) || count($msg['readBy']) === 0) {
+        $msg['readBy'] = !empty($msg['senderId']) ? [(string)$msg['senderId']] : [];
+    }
+
+    // If explicitly re-sending a message ID, clear it from tombstones
+    $delMsgs = array_values(array_filter(
+        is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : [],
+        fn($id) => (string)$id !== $msgId
+    ));
+
+    $prevMsgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $mergedMsgs = mergeChatMessagesPhp($prevMsgs, [$msg], $delMsgs);
+
+    $savedMessage = $msg;
+    foreach ($mergedMsgs as $item) {
+        if (is_array($item) && (string)($item['id'] ?? '') === $msgId) {
+            if ($isSelf) $item['status'] = 'read';
+            $savedMessage = $item;
+            break;
+        }
+    }
+
+    writeStoreKeys($pdo, [
+        'chatMessages' => $mergedMsgs,
+        'deletedChatMessageIds' => $delMsgs,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut([
+        'success' => true,
+        'message' => $savedMessage,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/read') {
     $body = readJsonBody();
-    $readerId = (string)($body['readerId'] ?? '');
-    $ids = array_flip(array_map('strval', is_array($body['messageIds'] ?? null) ? $body['messageIds'] : []));
+    $readerId = trim((string)($body['readerId'] ?? ''));
+    $targetId = trim((string)($body['targetId'] ?? ''));
+    $channelId = isset($body['channelId']) ? trim((string)$body['channelId']) : '';
+    if ($readerId === '' || ($targetId === '' && $channelId === '' && empty($body['messageIds']))) {
+        jsonOut(['error' => 'readerId and targetId are required'], 400);
+    }
+
+    $explicitIds = is_array($body['messageIds'] ?? null)
+        ? array_flip(array_filter(array_map('strval', $body['messageIds'])))
+        : [];
+
     $data = readStore($pdo);
     $msgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $updatedIds = [];
+    $readAt = nowIso();
+
     foreach ($msgs as &$m) {
-        if (is_array($m) && isset($ids[(string)($m['id'] ?? '')]) && $readerId !== '') {
-            $rb = is_array($m['readBy'] ?? null) ? $m['readBy'] : [];
-            if (!in_array($readerId, $rb, true)) $rb[] = $readerId;
-            $m['readBy'] = $rb;
+        if (!is_array($m) || empty($m['id'])) continue;
+        $mid = (string)$m['id'];
+        $msgChannelId = (string)($m['channelId'] ?? '');
+        $msgSenderId = (string)($m['senderId'] ?? '');
+        $msgRecipientId = (string)($m['recipientId'] ?? '');
+
+        $matchedExplicit = isset($explicitIds[$mid]);
+        $matchesTarget = false;
+        if ($channelId !== '' || ($msgChannelId !== '' && $msgChannelId === $targetId)) {
+            $targetChan = $channelId !== '' ? $channelId : $targetId;
+            $matchesTarget = ($msgChannelId === $targetChan) && !isSameUserIdPhp($msgSenderId, $readerId);
+        } elseif ($msgChannelId === '' && $targetId !== '') {
+            $matchesTarget = isSameUserIdPhp($msgSenderId, $targetId) && isSameUserIdPhp($msgRecipientId, $readerId);
+        }
+
+        if (!$matchesTarget && !$matchedExplicit) continue;
+        if ($msgSenderId !== '' && isSameUserIdPhp($msgSenderId, $readerId)) continue;
+
+        $readBy = is_array($m['readBy'] ?? null) ? array_values($m['readBy']) : ($msgSenderId !== '' ? [$msgSenderId] : []);
+        if ($msgSenderId !== '') {
+            $hasSender = false;
+            foreach ($readBy as $u) {
+                if (isSameUserIdPhp((string)$u, $msgSenderId)) {
+                    $hasSender = true;
+                    break;
+                }
+            }
+            if (!$hasSender) array_unshift($readBy, $msgSenderId);
+        }
+
+        $alreadyRead = false;
+        foreach ($readBy as $u) {
+            if (isSameUserIdPhp((string)$u, $readerId)) {
+                $alreadyRead = true;
+                break;
+            }
+        }
+        $needsStatusRepair = (($m['status'] ?? '') !== 'read');
+
+        if (!$alreadyRead || $needsStatusRepair) {
+            if (!$alreadyRead) {
+                $readBy[] = $readerId;
+                $details = is_array($m['readByDetails'] ?? null) ? $m['readByDetails'] : [];
+                $details[$readerId] = $readAt;
+                $m['readByDetails'] = $details;
+            }
+            $m['readBy'] = $readBy;
+            $m['status'] = 'read';
+            $m['readAt'] = $m['readAt'] ?? $readAt;
+            $m['updatedAt'] = $readAt;
+            $updatedIds[] = $mid;
         }
     }
     unset($m);
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true]);
+
+    if (count($updatedIds) > 0) {
+        writeStoreKeys($pdo, [
+            'chatMessages' => $msgs,
+            'chatUpdatedAt' => $readAt,
+            'updatedAt' => $readAt,
+        ]);
+    }
+
+    jsonOut([
+        'success' => true,
+        'updatedCount' => count($updatedIds),
+        'updatedIds' => $updatedIds,
+        'readAt' => $readAt,
+        'chatUpdatedAt' => count($updatedIds) > 0 ? $readAt : (string)(!empty($data['chatUpdatedAt']) ? $data['chatUpdatedAt'] : ($data['updatedAt'] ?? '')),
+    ]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/reaction') {
     $body = readJsonBody();
     $msgId = (string)($body['messageId'] ?? '');
     $reactions = $body['reactions'] ?? null;
+    if ($msgId === '') jsonOut(['error' => 'messageId required'], 400);
     $data = readStore($pdo);
+    $ts = nowIso();
     $msgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $found = false;
     foreach ($msgs as &$m) {
         if (is_array($m) && (string)($m['id'] ?? '') === $msgId && is_array($reactions)) {
             $m['reactions'] = $reactions;
+            $m['updatedAt'] = $ts;
+            $found = true;
+            break;
         }
     }
     unset($m);
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true]);
+    if ($found) {
+        writeStoreKeys($pdo, ['chatMessages' => $msgs, 'chatUpdatedAt' => $ts, 'updatedAt' => $ts]);
+    }
+    jsonOut(['success' => true, 'messageId' => $msgId, 'reactions' => $reactions, 'chatUpdatedAt' => $ts]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/edit') {
     $body = readJsonBody();
-    $msgId = (string)($body['messageId'] ?? '');
-    $newText = (string)($body['text'] ?? '');
+    $msgId = trim((string)($body['messageId'] ?? ''));
+    $newText = trim((string)($body['text'] ?? ''));
+    $editorId = trim((string)($body['editorId'] ?? ''));
+    if ($msgId === '' || $newText === '') {
+        jsonOut(['error' => 'messageId and text are required'], 400);
+    }
+
     $data = readStore($pdo);
+    $ts = nowIso();
     $msgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
-    foreach ($msgs as &$m) {
+    $editedMsg = null;
+    $foundIdx = -1;
+    foreach ($msgs as $idx => $m) {
         if (is_array($m) && (string)($m['id'] ?? '') === $msgId) {
-            $m['text'] = $newText;
-            $m['editedAt'] = nowIso();
+            $foundIdx = $idx;
+            break;
         }
     }
-    unset($m);
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true]);
+    if ($foundIdx < 0) {
+        jsonOut(['error' => 'Message not found'], 404);
+    }
+    if ($editorId !== '' && !isSameUserIdPhp((string)($msgs[$foundIdx]['senderId'] ?? ''), $editorId)) {
+        jsonOut(['error' => 'Only the message sender can edit this message'], 403);
+    }
+
+    $msgs[$foundIdx]['text'] = $newText;
+    $msgs[$foundIdx]['isEdited'] = true;
+    $msgs[$foundIdx]['editedAt'] = $ts;
+    $msgs[$foundIdx]['updatedAt'] = $ts;
+    $editedMsg = $msgs[$foundIdx];
+
+    writeStoreKeys($pdo, [
+        'chatMessages' => $msgs,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut(['success' => true, 'message' => $editedMsg, 'chatUpdatedAt' => $ts]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/delete') {
     $body = readJsonBody();
     $msgId = (string)($body['messageId'] ?? ($body['id'] ?? ''));
+    if ($msgId === '') jsonOut(['error' => 'messageId required'], 400);
     $data = readStore($pdo);
-    $del = array_values(array_unique(array_merge(is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : [], [$msgId])));
-    $msgs = array_values(array_filter(is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [], fn($m) => is_array($m) && (string)($m['id'] ?? '') !== $msgId));
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'deletedChatMessageIds' => $del, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true]);
+    $ts = nowIso();
+    $del = appendTombstones($data['deletedChatMessageIds'] ?? [], [$msgId], 1000);
+    $msgs = array_values(array_filter(
+        is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [],
+        fn($m) => is_array($m) && (string)($m['id'] ?? '') !== $msgId
+    ));
+    writeStoreKeys($pdo, [
+        'chatMessages' => $msgs,
+        'deletedChatMessageIds' => $del,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut(['success' => true, 'messageId' => $msgId, 'chatUpdatedAt' => $ts]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/clear') {
     $body = readJsonBody();
-    $channelId = isset($body['channelId']) ? (string)$body['channelId'] : '';
+    $channelId = isset($body['channelId']) ? trim((string)$body['channelId']) : '';
+    $directPairKey = isset($body['directPairKey']) ? trim((string)$body['directPairKey']) : '';
     $data = readStore($pdo);
-    $msgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $ts = nowIso();
+    $prevMsgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $channels = is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [];
+
     if ($channelId !== '') {
-        $msgs = array_values(array_filter($msgs, fn($m) => is_array($m) && (string)($m['channelId'] ?? '') !== $channelId));
+        $kept = array_values(array_filter(
+            $prevMsgs,
+            fn($m) => is_array($m) && (string)($m['channelId'] ?? '') !== $channelId
+        ));
+    } elseif ($directPairKey !== '' && str_contains($directPairKey, '__')) {
+        [$id1, $id2] = explode('__', $directPairKey, 2);
+        $kept = array_values(array_filter($prevMsgs, function ($m) use ($id1, $id2) {
+            if (!is_array($m)) return false;
+            if (!empty($m['channelId'])) return true;
+            $s = (string)($m['senderId'] ?? '');
+            $r = (string)($m['recipientId'] ?? '');
+            $matchesPair =
+                (isSameUserIdPhp($s, $id1) && isSameUserIdPhp($r, $id2)) ||
+                (isSameUserIdPhp($s, $id2) && isSameUserIdPhp($r, $id1));
+            return !$matchesPair;
+        }));
     } else {
-        $msgs = [];
+        // Global clear preserves personal self-chats
+        $kept = array_values(array_filter(
+            $prevMsgs,
+            fn($m) => is_array($m) && isSelfChatMessagePhp($m, $channels)
+        ));
     }
-    writeStoreKeys($pdo, ['chatMessages' => $msgs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true]);
+
+    $keptIds = [];
+    foreach ($kept as $km) {
+        if (is_array($km) && !empty($km['id'])) $keptIds[(string)$km['id']] = true;
+    }
+    $removedIds = [];
+    foreach ($prevMsgs as $pm) {
+        if (is_array($pm) && !empty($pm['id']) && !isset($keptIds[(string)$pm['id']])) {
+            $removedIds[] = (string)$pm['id'];
+        }
+    }
+
+    $delMsgs = !empty($removedIds)
+        ? appendTombstones($data['deletedChatMessageIds'] ?? [], $removedIds, 1000)
+        : (is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : []);
+
+    writeStoreKeys($pdo, [
+        'chatMessages' => $kept,
+        'deletedChatMessageIds' => $delMsgs,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut(['success' => true, 'removedCount' => count($removedIds), 'chatUpdatedAt' => $ts]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/channels') {
     $body = readJsonBody();
     $ch = $body['channel'] ?? $body;
-    if (!is_array($ch) || empty($ch['id'])) jsonOut(['error' => 'channel id required'], 400);
+    if (!is_array($ch) || empty($ch['id']) || empty($ch['name'])) {
+        jsonOut(['error' => 'Valid channel with id and name is required'], 400);
+    }
     $data = readStore($pdo);
-    $delChs = is_array($data['deletedChatChannelIds'] ?? null) ? $data['deletedChatChannelIds'] : [];
-    $chs = mergeById(is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [], [$ch], $delChs);
-    writeStoreKeys($pdo, ['chatChannels' => $chs, 'updatedAt' => nowIso()]);
-    jsonOut(['success' => true, 'channel' => $ch]);
+    $ts = nowIso();
+    $chId = (string)$ch['id'];
+    $ch['updatedAt'] = $ts;
+    $delChs = array_values(array_filter(
+        is_array($data['deletedChatChannelIds'] ?? null) ? $data['deletedChatChannelIds'] : [],
+        fn($id) => (string)$id !== $chId
+    ));
+    $chs = mergeChatChannelsPhp(is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [], [$ch], $delChs);
+    $savedChannel = $ch;
+    foreach ($chs as $item) {
+        if (is_array($item) && (string)($item['id'] ?? '') === $chId) {
+            $savedChannel = $item;
+            break;
+        }
+    }
+    writeStoreKeys($pdo, [
+        'chatChannels' => $chs,
+        'deletedChatChannelIds' => $delChs,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut(['success' => true, 'channel' => $savedChannel, 'chatUpdatedAt' => $ts]);
 }
+
 if ($method === 'POST' && $path === '/api/chat/channels/delete') {
     $body = readJsonBody();
     $chId = (string)($body['channelId'] ?? ($body['id'] ?? ''));
+    if ($chId === '') jsonOut(['error' => 'channelId required'], 400);
     $data = readStore($pdo);
-    $delChs = array_values(array_unique(array_merge(is_array($data['deletedChatChannelIds'] ?? null) ? $data['deletedChatChannelIds'] : [], [$chId])));
-    $chs = array_values(array_filter(is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [], fn($c) => is_array($c) && (string)($c['id'] ?? '') !== $chId));
-    $msgs = array_values(array_filter(is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [], fn($m) => is_array($m) && (string)($m['channelId'] ?? '') !== $chId));
-    writeStoreKeys($pdo, ['chatChannels' => $chs, 'chatMessages' => $msgs, 'deletedChatChannelIds' => $delChs, 'updatedAt' => nowIso()]);
+    $ts = nowIso();
+    $prevMsgs = is_array($data['chatMessages'] ?? null) ? $data['chatMessages'] : [];
+    $removedMsgIds = [];
+    $keptMsgs = [];
+    foreach ($prevMsgs as $m) {
+        if (!is_array($m)) continue;
+        if ((string)($m['channelId'] ?? '') === $chId) {
+            if (!empty($m['id'])) $removedMsgIds[] = (string)$m['id'];
+        } else {
+            $keptMsgs[] = $m;
+        }
+    }
+    $delChs = appendTombstones($data['deletedChatChannelIds'] ?? [], [$chId], 300);
+    $delMsgs = !empty($removedMsgIds)
+        ? appendTombstones($data['deletedChatMessageIds'] ?? [], $removedMsgIds, 1000)
+        : (is_array($data['deletedChatMessageIds'] ?? null) ? $data['deletedChatMessageIds'] : []);
+    $chs = array_values(array_filter(
+        is_array($data['chatChannels'] ?? null) ? $data['chatChannels'] : [],
+        fn($c) => is_array($c) && (string)($c['id'] ?? '') !== $chId
+    ));
+    writeStoreKeys($pdo, [
+        'chatChannels' => $chs,
+        'chatMessages' => $keptMsgs,
+        'deletedChatChannelIds' => $delChs,
+        'deletedChatMessageIds' => $delMsgs,
+        'chatUpdatedAt' => $ts,
+        'updatedAt' => $ts,
+    ]);
+    jsonOut(['success' => true, 'channelId' => $chId, 'chatUpdatedAt' => $ts]);
+}
+
+// POST /api/chat/upload-chunk (matches src/utils/chatFiles.ts binary chunk upload)
+if ($method === 'POST' && $path === '/api/chat/upload-chunk') {
+    $uploadId = trim((string)($_GET['uploadId'] ?? ''));
+    if (!preg_match('/^[a-zA-Z0-9_-]{8,80}$/', $uploadId)) {
+        jsonOut(['error' => 'Invalid uploadId'], 400);
+    }
+    $chunkIndex = isset($_GET['chunkIndex']) ? (int)$_GET['chunkIndex'] : -1;
+    $totalChunks = isset($_GET['totalChunks']) ? (int)$_GET['totalChunks'] : 0;
+    $offset = isset($_GET['offset']) ? (int)$_GET['offset'] : -1;
+    $totalSize = isset($_GET['totalSize']) ? (int)$_GET['totalSize'] : -1;
+    $origName = (string)($_GET['fileName'] ?? 'file.bin');
+    $mimeType = trim((string)($_GET['mimeType'] ?? 'application/octet-stream'));
+    if ($mimeType === '') $mimeType = 'application/octet-stream';
+
+    $maxBytes = 100 * 1024 * 1024; // 100 MB safety cap on shared hosting
+    if ($chunkIndex < 0 || $totalChunks < 1 || $totalChunks > 2000 || $chunkIndex >= $totalChunks || $offset < 0 || $totalSize < 0) {
+        jsonOut(['error' => 'Invalid chunk metadata'], 400);
+    }
+    if ($totalSize > $maxBytes) {
+        jsonOut(['error' => 'حجم الملف يتجاوز الحد المسموح على الاستضافة (100 ميجابايت)'], 413);
+    }
+
+    $chunkData = file_get_contents('php://input');
+    if ($chunkData === false) $chunkData = '';
+    if ($offset + strlen($chunkData) > $maxBytes) {
+        jsonOut(['error' => 'حجم الملف يتجاوز الحد المسموح على الاستضافة (100 ميجابايت)'], 413);
+    }
+
+    $uploadsDir = ensureUploadsDir($config);
+    $tmpDir = $uploadsDir . DIRECTORY_SEPARATOR . '.chunks';
+    if (!is_dir($tmpDir)) {
+        @mkdir($tmpDir, 0750, true);
+    }
+    $partPath = $tmpDir . DIRECTORY_SEPARATOR . $uploadId . '.part';
+    $mode = ($chunkIndex === 0 || !is_file($partPath)) ? 'wb' : 'c+b';
+    $fp = @fopen($partPath, $mode);
+    if ($fp === false) {
+        jsonOut(['error' => 'Failed to open chunk file'], 500);
+    }
+    fseek($fp, $offset);
+    fwrite($fp, $chunkData);
+    fclose($fp);
+    $receivedBytes = (int)filesize($partPath);
+
+    if ($chunkIndex < $totalChunks - 1) {
+        jsonOut([
+            'success' => true,
+            'completed' => false,
+            'chunkIndex' => $chunkIndex,
+            'totalChunks' => $totalChunks,
+            'receivedBytes' => $receivedBytes,
+        ]);
+    }
+
+    $nameInfo = buildSafeUploadName($origName);
+    if (!in_array($nameInfo['ext'], getAllowedChatExts(), true)) {
+        @unlink($partPath);
+        jsonOut(['error' => 'File type not allowed'], 400);
+    }
+    $targetPath = $uploadsDir . DIRECTORY_SEPARATOR . $nameInfo['safeName'];
+    if (!@rename($partPath, $targetPath)) {
+        @copy($partPath, $targetPath);
+        @unlink($partPath);
+    }
+    $finalSize = is_file($targetPath) ? (int)filesize($targetPath) : $totalSize;
+    jsonOut([
+        'success' => true,
+        'completed' => true,
+        'url' => '/api/chat/uploads/' . rawurlencode($nameInfo['safeName']) . '?name=' . rawurlencode($nameInfo['safeOrigName']),
+        'fileName' => $nameInfo['safeName'],
+        'sizeBytes' => $finalSize,
+        'mimeType' => $mimeType,
+    ]);
+}
+
+// DELETE /api/chat/upload-chunk/{uploadId}
+if ($method === 'DELETE' && preg_match('#^/api/chat/upload-chunk/([a-zA-Z0-9_-]{8,80})$#', $path, $um)) {
+    $uploadsDir = ensureUploadsDir($config);
+    $partPath = $uploadsDir . DIRECTORY_SEPARATOR . '.chunks' . DIRECTORY_SEPARATOR . $um[1] . '.part';
+    if (is_file($partPath)) {
+        @unlink($partPath);
+    }
     jsonOut(['success' => true]);
 }
 
@@ -853,6 +1737,7 @@ if ($method === 'POST' && $path === '/api/chat/channels/delete') {
 if ($method === 'POST' && $path === '/api/chat/upload') {
     $body = readJsonBody();
     $fileName = (string)($body['fileName'] ?? '');
+    $mimeType = trim((string)($body['mimeType'] ?? 'application/octet-stream'));
     $dataUrl = (string)($body['dataUrl'] ?? '');
     if ($fileName === '' || !str_contains($dataUrl, ';base64,')) {
         jsonOut(['error' => 'fileName and base64 dataUrl are required'], 400);
@@ -862,22 +1747,22 @@ if ($method === 'POST' && $path === '/api/chat/upload') {
     if ($decoded === false) {
         jsonOut(['error' => 'Invalid base64 payload'], 400);
     }
-    if (strlen($decoded) > 10 * 1024 * 1024) {
-        jsonOut(['error' => 'حجم الملف يتجاوز الحد المسموح (10 ميجابايت)'], 413);
+    if (strlen($decoded) > 25 * 1024 * 1024) {
+        jsonOut(['error' => 'حجم الملف يتجاوز الحد المسموح (25 ميجابايت)'], 413);
     }
-    $allowedExts = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', 'txt', 'mp3', 'wav', 'ogg', 'm4a', 'webm'];
-    $ext = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
-    if (!in_array($ext, $allowedExts, true)) {
+    $nameInfo = buildSafeUploadName($fileName);
+    if (!in_array($nameInfo['ext'], getAllowedChatExts(), true)) {
         jsonOut(['error' => 'File type not allowed'], 400);
     }
     $uploadsDir = ensureUploadsDir($config);
-    $safeName = time() . '-' . bin2hex(random_bytes(6)) . '.' . $ext;
-    $targetPath = $uploadsDir . DIRECTORY_SEPARATOR . $safeName;
+    $targetPath = $uploadsDir . DIRECTORY_SEPARATOR . $nameInfo['safeName'];
     file_put_contents($targetPath, $decoded);
     jsonOut([
         'success' => true,
-        'url' => '/api/chat/uploads/' . $safeName,
-        'fileName' => $safeName,
+        'url' => '/api/chat/uploads/' . rawurlencode($nameInfo['safeName']) . '?name=' . rawurlencode($nameInfo['safeOrigName']),
+        'fileName' => $nameInfo['safeName'],
+        'sizeBytes' => strlen($decoded),
+        'mimeType' => $mimeType !== '' ? $mimeType : 'application/octet-stream',
     ]);
 }
 
@@ -889,14 +1774,15 @@ if ($method === 'GET' && preg_match('#^/api/chat/uploads/([a-zA-Z0-9._-]+)$#', $
     if (!$uploadsDir || !$candidate || !str_starts_with($candidate, $uploadsDir . DIRECTORY_SEPARATOR) || !is_file($candidate)) {
         jsonOut(['error' => 'File not found'], 404);
     }
-    $mime = mime_content_type($candidate) ?: 'application/octet-stream';
+    $mime = function_exists('mime_content_type') ? (mime_content_type($candidate) ?: 'application/octet-stream') : 'application/octet-stream';
     header('Content-Type: ' . $mime);
     header('Content-Length: ' . filesize($candidate));
+    header('Cache-Control: public, max-age=86400');
     readfile($candidate);
     exit;
 }
 
-// POST /api/data (smart non-destructive merge)
+// POST /api/data (smart non-destructive merge across ALL collections; never wipes chat or concurrent employee writes)
 if ($method === 'POST' && $path === '/api/data') {
     $incoming = readJsonBody();
     if (empty($incoming)) jsonOut(['error' => 'Invalid payload'], 400);
@@ -910,11 +1796,19 @@ if ($method === 'POST' && $path === '/api/data') {
     $delTaskIds = array_values(array_filter(array_map(fn($d) => is_array($d) ? (string)($d['id'] ?? '') : '', $mergedDelTasks)));
 
     $currTasks = is_array($current['tasks'] ?? null) ? $current['tasks'] : [];
-    $incTasks = array_values(array_filter(
-        is_array($incoming['tasks'] ?? null) ? $incoming['tasks'] : [],
-        fn($t) => is_array($t) && !empty($t['id']) && !isDemoTaskId((string)$t['id'])
-    ));
-    $mergedTasks = mergeById($currTasks, $incTasks, $delTaskIds, true);
+    $incTasks = is_array($incoming['tasks'] ?? null) ? $incoming['tasks'] : [];
+    $mergedTasks = mergeTasksPhp($currTasks, $incTasks, $delTaskIds);
+
+    $delLeadIds = appendTombstones(
+        $current['deletedLeadIds'] ?? [],
+        is_array($incoming['deletedLeadIds'] ?? null) ? $incoming['deletedLeadIds'] : [],
+        1000
+    );
+    $delTeamIds = appendTombstones(
+        $current['deletedTeamMemberIds'] ?? [],
+        is_array($incoming['deletedTeamMemberIds'] ?? null) ? $incoming['deletedTeamMemberIds'] : [],
+        500
+    );
 
     $updates = [
         'tasks' => $mergedTasks,
@@ -927,27 +1821,45 @@ if ($method === 'POST' && $path === '/api/data') {
         'tasksUpdatedAt' => $ts,
     ];
 
-    $simpleKeys = [
-        'team', 'emails', 'leads', 'deletedLeadIds', 'deals', 'meetings',
-        'brandConfig', 'reports', 'activities', 'clientRenewals',
-        'marketingBoards', 'deletedMarketingCardIds', 'deletedMarketingListIds',
-        'seoTeamMemberIds', 'seoExcelTemplate', 'seoDailyEntries',
-    ];
-    foreach ($simpleKeys as $k) {
-        if (array_key_exists($k, $incoming)) {
-            $updates[$k] = $incoming[$k];
-        }
+    if (is_array($incoming['team'] ?? null)) {
+        $updates['team'] = mergeById(is_array($current['team'] ?? null) ? $current['team'] : [], $incoming['team'], $delTeamIds);
+        $updates['deletedTeamMemberIds'] = $delTeamIds;
+    }
+    if (is_array($incoming['leads'] ?? null)) {
+        $updates['leads'] = mergeById(is_array($current['leads'] ?? null) ? $current['leads'] : [], $incoming['leads'], $delLeadIds);
+        $updates['deletedLeadIds'] = $delLeadIds;
+    }
+    if (is_array($incoming['meetings'] ?? null)) {
+        $updates['meetings'] = mergeById(is_array($current['meetings'] ?? null) ? $current['meetings'] : [], $incoming['meetings']);
+    }
+    if (is_array($incoming['clientRenewals'] ?? null)) {
+        $updates['clientRenewals'] = mergeById(is_array($current['clientRenewals'] ?? null) ? $current['clientRenewals'] : [], $incoming['clientRenewals']);
+    }
+    if (is_array($incoming['seoDailyEntries'] ?? null)) {
+        $updates['seoDailyEntries'] = mergeById(is_array($current['seoDailyEntries'] ?? null) ? $current['seoDailyEntries'] : [], $incoming['seoDailyEntries']);
     }
     if (is_array($incoming['attendanceRecords'] ?? null)) {
-        $updates['attendanceRecords'] = mergeById(
+        $updates['attendanceRecords'] = mergeAttendancePhp(
             is_array($current['attendanceRecords'] ?? null) ? $current['attendanceRecords'] : [],
             $incoming['attendanceRecords']
         );
         $updates['attendanceUpdatedAt'] = $ts;
     }
 
+    $otherKeys = [
+        'emails', 'deals', 'brandConfig', 'reports', 'activities',
+        'marketingBoards', 'deletedMarketingCardIds', 'deletedMarketingListIds',
+        'seoTeamMemberIds', 'seoExcelTemplate',
+    ];
+    foreach ($otherKeys as $k) {
+        if (array_key_exists($k, $incoming)) {
+            $updates[$k] = $incoming[$k];
+        }
+    }
+
+    // Explicitly preserve chatMessages, chatChannels, deletedChatMessageIds, deletedChatChannelIds, chatUpdatedAt, financePinHash, adminAuditLogs
     writeStoreKeys($pdo, $updates);
-    jsonOut(['success' => true, 'updatedAt' => $ts, 'tasksCount' => count($mergedTasks)]);
+    jsonOut(['success' => true, 'timestamp' => $ts, 'updatedAt' => $ts, 'tasksUpdatedAt' => $ts, 'tasksCount' => count($mergedTasks)]);
 }
 
 jsonOut(['error' => 'Endpoint not found', 'path' => $path], 404);

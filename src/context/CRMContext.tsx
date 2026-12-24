@@ -1,4 +1,11 @@
-import { apiUrl } from '../utils/apiConfig';
+import {
+  apiUrl,
+  isJsonResponse,
+  isSseSupported,
+  setSseSupported,
+  subscribeSseSupported,
+  detectEngineFromPayload
+} from '../utils/apiConfig';
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import {
@@ -1363,6 +1370,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   deletedTasksRef.current = deletedTasks;
   const lastTasksUpdatedAtRef = useRef<string>('');
   const lastAttendanceUpdatedAtRef = useRef<string>('');
+  const isFlushingTasksOutboxRef = useRef<boolean>(false);
+  const isFetchingTasksRef = useRef<boolean>(false);
+  const isFetchingAttendanceRef = useRef<boolean>(false);
   const hasAuthoritativeServerSyncRef = useRef<boolean>(false);
   const TASKS_OUTBOX_KEY = `${LOCAL_STORAGE_PREFIX}tasks_outbox_v1`;
   const MAX_OUTBOX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -1431,62 +1441,70 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const flushPendingTasksOutbox = async () => {
+    if (isFlushingTasksOutboxRef.current) return;
     const queue = readTasksOutbox();
     if (queue.length === 0) return;
-    const remaining: TaskOutboxEntry[] = [];
-    for (const item of queue) {
-      try {
-        let res: Response | null = null;
-        if (item.kind === 'upsert') {
-          res = await fetch(apiUrl('/api/tasks'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              task: item.task,
-              notifications: item.notifications,
-              activity: item.activity
-            })
-          });
-        } else if (item.kind === 'delete') {
-          res = await fetch(apiUrl('/api/tasks/delete'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ taskId: item.id, task: item.task })
-          });
-        } else if (item.kind === 'delete_bulk') {
-          res = await fetch(apiUrl('/api/tasks/delete-bulk'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ taskIds: item.taskIds })
-          });
-        } else if (item.kind === 'restore') {
-          res = await fetch(apiUrl('/api/tasks/restore'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ taskId: item.taskId })
-          });
-        } else if (item.kind === 'comment') {
-          res = await fetch(apiUrl('/api/tasks/comment'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              taskId: item.taskId,
-              comment: item.comment,
-              notifications: item.notifications
-            })
-          });
-        }
-        if (res && res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
-        } else {
-          remaining.push(item);
-        }
-      } catch {
-        remaining.push(item);
+    isFlushingTasksOutboxRef.current = true;
+    const succeededKeys = new Set<string>();
+    try {
+      for (const item of queue) {
+        const key = `${item.kind}::${item.id}::${item.queuedAt}`;
+        try {
+          let res: Response | null = null;
+          if (item.kind === 'upsert') {
+            res = await fetch(apiUrl('/api/tasks'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                task: item.task,
+                notifications: item.notifications,
+                activity: item.activity
+              })
+            });
+          } else if (item.kind === 'delete') {
+            res = await fetch(apiUrl('/api/tasks/delete'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ taskId: item.id, task: item.task })
+            });
+          } else if (item.kind === 'delete_bulk') {
+            res = await fetch(apiUrl('/api/tasks/delete-bulk'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ taskIds: item.taskIds })
+            });
+          } else if (item.kind === 'restore') {
+            res = await fetch(apiUrl('/api/tasks/restore'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ taskId: item.taskId })
+            });
+          } else if (item.kind === 'comment') {
+            res = await fetch(apiUrl('/api/tasks/comment'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                taskId: item.taskId,
+                comment: item.comment,
+                notifications: item.notifications
+              })
+            });
+          }
+          if (res && res.ok && isJsonResponse(res)) {
+            succeededKeys.add(key);
+            const data = await res.json().catch(() => null);
+            detectEngineFromPayload(data);
+          }
+        } catch {}
       }
+      if (succeededKeys.size > 0) {
+        const liveQueue = readTasksOutbox();
+        const remaining = liveQueue.filter(item => !succeededKeys.has(`${item.kind}::${item.id}::${item.queuedAt}`));
+        writeTasksOutbox(remaining);
+      }
+    } finally {
+      isFlushingTasksOutboxRef.current = false;
     }
-    writeTasksOutbox(remaining);
   };
 
   const pushTaskMutation = (task: Task, extra?: { notifications?: AppNotification[]; activity?: any }) => {
@@ -1512,10 +1530,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         keepalive: true
       })
         .then(async res => {
-          if (res.ok) {
+          if (res.ok && isJsonResponse(res)) {
             removeTaskOutbox('upsert', stamped.id);
             const data = await res.json().catch(() => null);
-            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
+            detectEngineFromPayload(data);
           }
         })
         .catch(err => console.warn('[SWIFTMYND] Task sync queued for retry:', err));
@@ -5122,10 +5140,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         keepalive: true
       })
         .then(async res => {
-          if (res.ok) {
+          if (res.ok && isJsonResponse(res)) {
             removeTaskOutbox('delete', id);
-            const data = await res.json().catch(() => null);
-            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
           }
         })
         .catch(err => console.warn('[SWIFTMYND] Delete task sync queued for retry:', err));
@@ -5161,10 +5177,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           body: JSON.stringify({ taskIds: ids })
         })
           .then(async res => {
-            if (res.ok) {
+            if (res.ok && isJsonResponse(res)) {
               removeTaskOutbox('delete_bulk', bulkKey);
-              const data = await res.json().catch(() => null);
-              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
             }
           })
           .catch(() => {});
@@ -5202,10 +5216,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           body: JSON.stringify({ taskIds: completedIds })
         })
           .then(async res => {
-            if (res.ok) {
+            if (res.ok && isJsonResponse(res)) {
               removeTaskOutbox('delete_bulk', bulkKey);
-              const data = await res.json().catch(() => null);
-              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
             }
           })
           .catch(() => {});
@@ -5242,10 +5254,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           body: JSON.stringify({ taskId })
         })
           .then(async res => {
-            if (res.ok) {
+            if (res.ok && isJsonResponse(res)) {
               removeTaskOutbox('restore', taskId);
-              const data = await res.json().catch(() => null);
-              if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
             }
           })
           .catch(() => {});
@@ -5737,10 +5747,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         keepalive: true
       })
         .then(async res => {
-          if (res.ok) {
+          if (res.ok && isJsonResponse(res)) {
             removeTaskOutbox('comment', newComment.id);
-            const data = await res.json().catch(() => null);
-            if (data?.tasksUpdatedAt) lastTasksUpdatedAtRef.current = data.tasksUpdatedAt;
           }
         })
         .catch(() => {});
@@ -7093,20 +7101,47 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let eventSource: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connectSSE = () => {
-      if (disposed) return;
+    let rapidErrorCount = 0;
+    let sseOpenedAt = 0;
+    let confirmedSse = false;
+
+    const closeEventSource = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (eventSource) {
         try {
           eventSource.close();
         } catch {}
         eventSource = null;
       }
+    };
+
+    const connectSSE = () => {
+      if (disposed || !isSseSupported()) {
+        closeEventSource();
+        return;
+      }
+      closeEventSource();
       try {
+        sseOpenedAt = Date.now();
+        confirmedSse = false;
         const es = new EventSource(apiUrl('/api/live-sync'));
         eventSource = es;
         es.onmessage = (event) => {
           try {
             const payload = JSON.parse(event.data);
+            detectEngineFromPayload(payload);
+            if (!isSseSupported()) {
+              closeEventSource();
+              return;
+            }
+            if (payload.type === 'CONNECTED') {
+              confirmedSse = true;
+              rapidErrorCount = 0;
+              return;
+            }
             const activeUser = sseCurrentUserRef.current;
             const activeIsManager = sseIsManagerRef.current;
             if (payload.type === 'TASK_MUTATION' || payload.type === 'FULL_SYNC') {
@@ -7163,7 +7198,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
 
-            if (payload.tasksUpdatedAt) {
+            // Advance lastTasksUpdatedAtRef ONLY on authoritative full-list snapshots
+            if (payload.tasksUpdatedAt && Array.isArray(payload.tasks)) {
               lastTasksUpdatedAtRef.current = payload.tasksUpdatedAt;
             }
             const sseDeletedTaskIds = new Set<string>(Array.from(serverDeletedSet) as string[]);
@@ -7476,14 +7512,23 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
         es.onerror = () => {
           if (disposed) return;
+          const elapsed = Date.now() - sseOpenedAt;
           try {
             es.close();
           } catch {}
           eventSource = null;
+          if (!confirmedSse && elapsed < 2500) {
+            rapidErrorCount += 1;
+            if (rapidErrorCount >= 2) {
+              setSseSupported(false);
+              return;
+            }
+          }
+          if (!isSseSupported()) return;
           if (!reconnectTimer) {
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
-              if (!disposed) {
+              if (!disposed && isSseSupported()) {
                 connectSSE();
                 void flushPendingAttendanceOutbox();
               }
@@ -7495,12 +7540,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     connectSSE();
 
+    const unsubSseSupported = subscribeSseSupported(supported => {
+      if (!supported) {
+        closeEventSource();
+      } else if (!disposed && !eventSource) {
+        connectSSE();
+      }
+    });
+
     const handleSseWake = () => {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       void flushPendingAttendanceOutbox();
       void flushPendingTasksOutbox();
-      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+      if (isSseSupported() && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
         connectSSE();
       }
     };
@@ -7512,8 +7565,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (eventSource) eventSource.close();
+      closeEventSource();
+      unsubSseSupported();
       window.removeEventListener('focus', handleSseWake);
       window.removeEventListener('online', handleSseWake);
       window.removeEventListener('pageshow', handleSseWake);
@@ -7527,12 +7580,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const fetchInitialData = async () => {
       try {
         const res = await fetch(apiUrl('/api/data?_t=' + Date.now()), {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          cache: 'no-store'
         });
         if (res.ok) {
-          const contentType = res.headers.get('content-type') || '';
-          if (!contentType.includes('application/json')) {
+          if (!isJsonResponse(res)) {
             setServerSyncActive(false);
             return;
           }
@@ -7543,6 +7594,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
           }
 
+          detectEngineFromPayload(serverData);
           setServerSyncActive(true);
           const serverDeletedSet = new Set<string>((serverData.deletedTasks || []).map((t: any) => t.id));
           if (serverData.tasksUpdatedAt || serverData.updatedAt) {
@@ -7772,20 +7824,23 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     let taskPollCount = 0;
     const fetchFreshTasks = async (forceFull = false) => {
-      await flushPendingTasksOutbox();
-      taskPollCount += 1;
-      const shouldForceFull = forceFull || taskPollCount % 10 === 1;
+      if (isFetchingTasksRef.current) return;
+      isFetchingTasksRef.current = true;
       try {
+        await flushPendingTasksOutbox();
+        taskPollCount += 1;
+        const shouldForceFull = forceFull || taskPollCount % 6 === 1;
         const sinceParam = !shouldForceFull && lastTasksUpdatedAtRef.current
           ? `&since=${encodeURIComponent(lastTasksUpdatedAtRef.current)}`
           : '';
+        // Omit Cache-Control/Pragma request headers so cross-origin Vercel <-> Hostinger polls skip OPTIONS preflight
         const res = await fetch(apiUrl('/api/tasks?_t=' + Date.now()) + sinceParam, {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          cache: 'no-store'
         });
-        if (res.ok) {
+        if (res.ok && isJsonResponse(res)) {
           const serverData = await res.json();
           if (serverData && typeof serverData === 'object') {
+            detectEngineFromPayload(serverData);
             setServerSyncActive(true);
           }
           if (serverData?.tasksUpdatedAt || serverData?.updatedAt) {
@@ -7906,10 +7961,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const seoRes = await fetch(apiUrl('/api/seo-reports?_t=' + Date.now()), {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          cache: 'no-store'
         });
-        if (seoRes.ok) {
+        if (seoRes.ok && isJsonResponse(seoRes)) {
           const seoData = await seoRes.json();
           if (seoData && Array.isArray(seoData.seoTeamMemberIds)) {
             setSeoTeamMemberIds(prev => (JSON.stringify(prev) !== JSON.stringify(seoData.seoTeamMemberIds) ? seoData.seoTeamMemberIds : prev));
@@ -7926,22 +7980,27 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
           }
         }
-      } catch {}
+      } catch {
+      } finally {
+        isFetchingTasksRef.current = false;
+      }
     };
 
     // Lightweight attendance outbox flush & versioned fresh check so mobile wake-up syncs immediately
     const fetchFreshAttendanceOnly = async () => {
+      if (isFetchingAttendanceRef.current) return;
+      isFetchingAttendanceRef.current = true;
       try {
         await flushPendingAttendanceOutbox();
         const sinceParam = lastAttendanceUpdatedAtRef.current
           ? `&since=${encodeURIComponent(lastAttendanceUpdatedAtRef.current)}`
           : '';
         const res = await fetch(apiUrl('/api/attendance?_t=' + Date.now()) + sinceParam, {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          cache: 'no-store'
         });
-        if (!res.ok) return;
+        if (!res.ok || !isJsonResponse(res)) return;
         const data = await res.json();
+        detectEngineFromPayload(data);
         if (data?.attendanceUpdatedAt || data?.updatedAt) {
           lastAttendanceUpdatedAtRef.current = data.attendanceUpdatedAt || data.updatedAt;
         }
@@ -7957,7 +8016,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return prev;
           });
         }
-      } catch {}
+      } catch {
+      } finally {
+        isFetchingAttendanceRef.current = false;
+      }
     };
 
     const runSyncTick = (forceFull = false) => {

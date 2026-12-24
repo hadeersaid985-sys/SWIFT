@@ -1,4 +1,11 @@
-import { apiUrl } from '../utils/apiConfig';
+import {
+  apiUrl,
+  isJsonResponse,
+  isSseSupported,
+  setSseSupported,
+  subscribeSseSupported,
+  detectEngineFromPayload
+} from '../utils/apiConfig';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ChatMessage, ChatChannel, ChatAttachment } from '../types/crm';
 import { INITIAL_CHAT_CHANNELS } from '../data/chatData';
@@ -21,7 +28,10 @@ import {
   isSelfChatMessage,
   computeUnreadCounts,
   mergeChatChannels,
-  mergeChatMessages
+  mergeChatMessages,
+  getOutboxItemSignature,
+  reconcileOutboxAfterFlush,
+  pruneDeletedChatState
 } from '../utils/chatSecurity';
 import { triggerUniversalNotification, playAudioNotification } from '../utils/notificationSystem';
 import { useCRM } from './CRMContext';
@@ -105,6 +115,9 @@ const ChatContext = createContext<ChatContextType | undefined>(undefined);
 const CHAT_STORAGE_KEY = 'swiftmynd_team_chat_messages_v2';
 const CHANNELS_STORAGE_KEY = 'swiftmynd_team_chat_channels_v2';
 const CHAT_OUTBOX_STORAGE_KEY = 'swiftmynd_team_chat_outbox_v1';
+const CHAT_READ_ACKS_STORAGE_KEY = 'swiftmynd_team_chat_read_acks_v1';
+const CHAT_DELETED_MSGS_STORAGE_KEY = 'swiftmynd_team_chat_deleted_msgs_v1';
+const CHAT_DELETED_CHS_STORAGE_KEY = 'swiftmynd_team_chat_deleted_chs_v1';
 const SOUND_STORAGE_KEY = 'swiftmynd_chat_sound_enabled';
 const READ_TARGETS_PREFIX = 'swiftmynd_chat_read_targets_';
 
@@ -139,8 +152,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const notifiedIdsRef = useRef<Set<string>>(new Set());
   const isPrimedRef = useRef<boolean>(false);
   const hasReceivedFirestoreMessagesRef = useRef<boolean>(false);
-  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
-  const deletedChannelIdsRef = useRef<Set<string>>(new Set());
+  const deletedMessageIdsRef = useRef<Set<string>>((() => {
+    try {
+      const saved = localStorage.getItem(CHAT_DELETED_MSGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return new Set(parsed.filter((id: unknown) => typeof id === 'string'));
+      }
+    } catch {}
+    return new Set<string>();
+  })());
+  const deletedChannelIdsRef = useRef<Set<string>>((() => {
+    try {
+      const saved = localStorage.getItem(CHAT_DELETED_CHS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return new Set(parsed.filter((id: unknown) => typeof id === 'string'));
+      }
+    } catch {}
+    return new Set<string>();
+  })());
+
+  const persistDeletedTombstones = useCallback(() => {
+    try {
+      const msgs = Array.from(deletedMessageIdsRef.current);
+      const cappedMsgs = msgs.length > 500 ? msgs.slice(msgs.length - 500) : msgs;
+      if (cappedMsgs.length === 0) localStorage.removeItem(CHAT_DELETED_MSGS_STORAGE_KEY);
+      else localStorage.setItem(CHAT_DELETED_MSGS_STORAGE_KEY, JSON.stringify(cappedMsgs));
+
+      const chs = Array.from(deletedChannelIdsRef.current);
+      const cappedChs = chs.length > 200 ? chs.slice(chs.length - 200) : chs;
+      if (cappedChs.length === 0) localStorage.removeItem(CHAT_DELETED_CHS_STORAGE_KEY);
+      else localStorage.setItem(CHAT_DELETED_CHS_STORAGE_KEY, JSON.stringify(cappedChs));
+    } catch {}
+  }, []);
+
+  const isFlushingOutboxRef = useRef<boolean>(false);
+  const isFetchingChatRef = useRef<boolean>(false);
+  const lastChatUpdatedAtRef = useRef<string>('');
+
   const pendingOutboxRef = useRef<Array<{ kind: 'message'; data: ChatMessage } | { kind: 'channel'; data: ChatChannel }>>((() => {
     try {
       const saved = localStorage.getItem(CHAT_OUTBOX_STORAGE_KEY);
@@ -172,13 +222,39 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     persistOutbox();
   }, [persistOutbox]);
 
-  const removeOutboxItem = useCallback((kind: 'message' | 'channel', id: string) => {
-    pendingOutboxRef.current = pendingOutboxRef.current.filter(x => !(x.kind === kind && x.data?.id === id));
+  const removeOutboxItem = useCallback((kind: 'message' | 'channel', id: string, signature?: string) => {
+    pendingOutboxRef.current = pendingOutboxRef.current.filter(x => {
+      if (x.kind !== kind || x.data?.id !== id) return true;
+      if (signature) return getOutboxItemSignature(x) !== signature;
+      return false;
+    });
     persistOutbox();
   }, [persistOutbox]);
 
-  // Reliable retry queue for failed /api/chat/read requests so blue double checks never stick half-synced
-  const pendingReadAcksRef = useRef<Map<string, { readerId: string; targetId: string; channelId?: string; messageIds: string[] }>>(new Map());
+  // Reliable persisted retry queue for failed /api/chat/read requests so blue double checks never stick half-synced
+  const pendingReadAcksRef = useRef<Map<string, { readerId: string; targetId: string; channelId?: string; messageIds: string[] }>>((() => {
+    try {
+      const saved = localStorage.getItem(CHAT_READ_ACKS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return new Map(parsed.filter((entry: unknown) => Array.isArray(entry) && entry.length === 2));
+        }
+      }
+    } catch {}
+    return new Map();
+  })());
+
+  const persistReadAcks = useCallback(() => {
+    try {
+      if (pendingReadAcksRef.current.size === 0) {
+        localStorage.removeItem(CHAT_READ_ACKS_STORAGE_KEY);
+      } else {
+        const entries = Array.from(pendingReadAcksRef.current.entries()).slice(-100);
+        localStorage.setItem(CHAT_READ_ACKS_STORAGE_KEY, JSON.stringify(entries));
+      }
+    } catch {}
+  }, []);
 
   // Channels state (default public channels + synced custom groups + self-chat channels)
   const [channels, setChannels] = useState<ChatChannel[]>(() => {
@@ -398,43 +474,62 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, incoming, deletedChannelIdsRef.current);
 
     const flushPendingOutbox = async () => {
-      if (pendingOutboxRef.current.length === 0) return;
-      const queue = [...pendingOutboxRef.current];
-      const remaining: typeof queue = [];
-      for (const item of queue) {
-        if (disposed) return;
-        try {
-          const url = apiUrl(item.kind === 'message' ? '/api/chat' : '/api/chat/channels');
-          const body = item.kind === 'message' ? { message: item.data } : { channel: item.data };
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-          });
-          if (!res.ok) remaining.push(item);
-        } catch {
-          remaining.push(item);
+      if (isFlushingOutboxRef.current) return;
+      isFlushingOutboxRef.current = true;
+      try {
+        if (pendingOutboxRef.current.length > 0) {
+          const queue = [...pendingOutboxRef.current];
+          const succeededSignatures = new Set<string>();
+          for (const item of queue) {
+            if (disposed) return;
+            try {
+              const url = apiUrl(item.kind === 'message' ? '/api/chat' : '/api/chat/channels');
+              const body = item.kind === 'message' ? { message: item.data } : { channel: item.data };
+              const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+              });
+              if (res.ok && isJsonResponse(res)) {
+                succeededSignatures.add(getOutboxItemSignature(item));
+                const data = await res.json().catch(() => null);
+                detectEngineFromPayload(data);
+                if (item.kind === 'message' && data?.message?.id) {
+                  setMessages(prev => mergeSafeMessages(prev, [data.message]));
+                } else if (item.kind === 'channel' && data?.channel?.id) {
+                  setChannels(prev => mergeSafeChannels(prev, [data.channel]));
+                }
+              }
+            } catch {}
+          }
+          if (succeededSignatures.size > 0) {
+            pendingOutboxRef.current = reconcileOutboxAfterFlush(pendingOutboxRef.current, succeededSignatures);
+            persistOutbox();
+          }
         }
-      }
-      pendingOutboxRef.current = remaining;
-      persistOutbox();
 
-      // Retry any failed read-receipt acknowledgements
-      if (pendingReadAcksRef.current.size > 0) {
-        const entries = Array.from(pendingReadAcksRef.current.entries());
-        for (const [key, payload] of entries) {
-          if (disposed) return;
-          try {
-            const res = await fetch(apiUrl('/api/chat/read'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            });
-            if (res.ok) {
-              pendingReadAcksRef.current.delete(key);
-            }
-          } catch {}
+        // Retry any failed read-receipt acknowledgements
+        if (pendingReadAcksRef.current.size > 0) {
+          const entries = Array.from(pendingReadAcksRef.current.entries());
+          let acksChanged = false;
+          for (const [key, payload] of entries) {
+            if (disposed) return;
+            try {
+              const res = await fetch(apiUrl('/api/chat/read'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              });
+              if (res.ok) {
+                pendingReadAcksRef.current.delete(key);
+                acksChanged = true;
+              }
+            } catch {}
+          }
+          if (acksChanged) persistReadAcks();
         }
+      } finally {
+        isFlushingOutboxRef.current = false;
       }
     };
 
@@ -462,9 +557,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             channels: missingChannels
           })
         });
-        if (!res.ok || disposed) return;
+        if (!res.ok || !isJsonResponse(res) || disposed) return;
         const synced = await res.json();
         if (disposed) return;
+        detectEngineFromPayload(synced);
+        if (synced.chatUpdatedAt) {
+          lastChatUpdatedAtRef.current = synced.chatUpdatedAt;
+        }
+        if (Array.isArray(synced.deletedMessageIds)) {
+          synced.deletedMessageIds.forEach((id: string) => {
+            if (id) deletedMessageIdsRef.current.add(id);
+          });
+        }
+        if (Array.isArray(synced.deletedChannelIds)) {
+          synced.deletedChannelIds.forEach((id: string) => {
+            if (id) deletedChannelIdsRef.current.add(id);
+          });
+        }
+        persistDeletedTombstones();
         if (Array.isArray(synced.channels)) {
           setChannels(prev => mergeSafeChannels(prev, synced.channels));
         }
@@ -478,27 +588,50 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const serverKnownMsgIdsRef = { current: new Set<string>() };
     const serverKnownChIdsRef = { current: new Set<string>() };
+    let chatPollCount = 0;
 
-    const fetchServerChat = async (isInitial = false) => {
+    const fetchServerChat = async (isInitial = false, forceFull = false) => {
+      if (isFetchingChatRef.current) return;
+      isFetchingChatRef.current = true;
+      chatPollCount += 1;
+      const shouldForceFull = isInitial || forceFull || chatPollCount % 6 === 1;
       try {
-        const res = await fetch(apiUrl('/api/chat?_t=' + Date.now()), {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+        const sinceParam =
+          !shouldForceFull && lastChatUpdatedAtRef.current
+            ? `&since=${encodeURIComponent(lastChatUpdatedAtRef.current)}`
+            : '';
+        // Avoid Cache-Control/Pragma request headers so cross-origin Vercel <-> Hostinger polls skip OPTIONS preflight
+        const res = await fetch(apiUrl('/api/chat?_t=' + Date.now()) + sinceParam, {
+          cache: 'no-store'
         });
-        if (!res.ok || disposed) return;
+        if (!res.ok || !isJsonResponse(res) || disposed) return;
         const data = await res.json();
-        if (disposed) return;
+        if (disposed || !data || typeof data !== 'object') return;
 
+        detectEngineFromPayload(data);
+        if (data.chatUpdatedAt || data.updatedAt) {
+          lastChatUpdatedAtRef.current = data.chatUpdatedAt || data.updatedAt;
+        }
+        if (data.unchanged) return;
+
+        let tombstonesChanged = false;
         if (Array.isArray(data.deletedMessageIds)) {
           data.deletedMessageIds.forEach((id: string) => {
-            if (id) deletedMessageIdsRef.current.add(id);
+            if (id && !deletedMessageIdsRef.current.has(id)) {
+              deletedMessageIdsRef.current.add(id);
+              tombstonesChanged = true;
+            }
           });
         }
         if (Array.isArray(data.deletedChannelIds)) {
           data.deletedChannelIds.forEach((id: string) => {
-            if (id) deletedChannelIdsRef.current.add(id);
+            if (id && !deletedChannelIdsRef.current.has(id)) {
+              deletedChannelIdsRef.current.add(id);
+              tombstonesChanged = true;
+            }
           });
         }
+        if (tombstonesChanged) persistDeletedTombstones();
 
         const serverMessages: ChatMessage[] = Array.isArray(data.messages) ? data.messages : [];
         const serverChannels: ChatChannel[] = Array.isArray(data.channels) ? data.channels : [];
@@ -507,9 +640,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         serverKnownMsgIdsRef.current = sMsgIds;
         serverKnownChIdsRef.current = sChIds;
 
-        if (serverChannels.length > 0) {
-          setChannels(prev => mergeSafeChannels(prev, serverChannels));
+        // Always prune tombstoned channels & messages even when the server returns empty arrays (e.g. after clear/delete)
+        setChannels(prev => {
+          const merged = serverChannels.length > 0 ? mergeSafeChannels(prev, serverChannels) : prev;
+          const pruned = pruneDeletedChatState([], merged, deletedMessageIdsRef.current, deletedChannelIdsRef.current);
+          return pruned.channelsChanged || serverChannels.length > 0 ? pruned.channels : prev;
+        });
+
+        if (activeChatRef.current.type === 'channel' && deletedChannelIdsRef.current.has(activeChatRef.current.id)) {
+          setActiveChatId('general');
+          setActiveChatType('channel');
         }
+
         if (serverMessages.length > 0) {
           if (isInitial) {
             serverMessages.forEach((m: any) => {
@@ -522,8 +664,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             });
           }
-          setMessages(prev => mergeSafeMessages(prev, serverMessages));
         }
+
+        setMessages(prev => {
+          const merged = serverMessages.length > 0 ? mergeSafeMessages(prev, serverMessages) : prev;
+          const pruned = pruneDeletedChatState(merged, [], deletedMessageIdsRef.current, deletedChannelIdsRef.current);
+          return pruned.messagesChanged || serverMessages.length > 0 ? pruned.messages : prev;
+        });
 
         // Automatically recover any real local messages/channels missing from server (e.g. saved during restart/quota limit)
         if (isInitial) {
@@ -532,6 +679,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         console.warn('[Chat] Server fetch notice:', err);
       } finally {
+        isFetchingChatRef.current = false;
         if (isInitial && !disposed) {
           setTimeout(() => {
             if (!disposed) isPrimedRef.current = true;
@@ -540,40 +688,67 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
     void flushPendingOutbox().finally(() => {
-      if (!disposed) void fetchServerChat(true);
+      if (!disposed) void fetchServerChat(true, true);
     });
 
-    // SSE stream with automatic reconnect on mobile network switch / sleep
+    // SSE stream with automatic engine detection & rapid-close circuit breaker (avoids reconnect storms on Hostinger PHP)
     let eventSource: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let rapidErrorCount = 0;
+    let sseOpenedAt = 0;
+    let confirmedSse = false;
 
-    const connectSSE = () => {
-      if (disposed) return;
+    const closeEventSource = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (eventSource) {
         try {
           eventSource.close();
         } catch {}
         eventSource = null;
       }
+    };
+
+    const connectSSE = () => {
+      if (disposed || !isSseSupported()) {
+        closeEventSource();
+        return;
+      }
+      closeEventSource();
       try {
+        sseOpenedAt = Date.now();
+        confirmedSse = false;
         const es = new EventSource(apiUrl('/api/live-sync'));
         eventSource = es;
         es.onmessage = event => {
           try {
             const payload = JSON.parse(event.data);
+            detectEngineFromPayload(payload);
+            if (!isSseSupported()) {
+              closeEventSource();
+              return;
+            }
+            if (payload.type === 'CONNECTED') {
+              confirmedSse = true;
+              rapidErrorCount = 0;
+              return;
+            }
 
             if (payload.type === 'CHAT_MESSAGE' && payload.message) {
               const incoming: ChatMessage = payload.message;
               if (isDemoMessage(incoming.id)) return;
-              deletedMessageIdsRef.current.delete(incoming.id);
+              if (deletedMessageIdsRef.current.delete(incoming.id)) persistDeletedTombstones();
               serverKnownMsgIdsRef.current.add(incoming.id);
               setMessages(prev => mergeSafeMessages(prev, [incoming]));
               maybeNotifyIncoming(incoming);
             } else if (payload.type === 'CHAT_SYNC_BATCH') {
+              let tombstonesDirty = false;
               if (Array.isArray(payload.channels) && payload.channels.length > 0) {
                 payload.channels.forEach((c: ChatChannel) => {
                   if (c?.id) {
-                    deletedChannelIdsRef.current.delete(c.id);
+                    if (deletedChannelIdsRef.current.delete(c.id)) tombstonesDirty = true;
                     serverKnownChIdsRef.current.add(c.id);
                   }
                 });
@@ -582,14 +757,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               if (Array.isArray(payload.messages) && payload.messages.length > 0) {
                 const validBatch = payload.messages.filter((m: ChatMessage) => m?.id && !isDemoMessage(m.id));
                 validBatch.forEach((m: ChatMessage) => {
-                  deletedMessageIdsRef.current.delete(m.id);
+                  if (deletedMessageIdsRef.current.delete(m.id)) tombstonesDirty = true;
                   serverKnownMsgIdsRef.current.add(m.id);
                 });
                 setMessages(prev => mergeSafeMessages(prev, validBatch));
               }
+              if (tombstonesDirty) persistDeletedTombstones();
             } else if (payload.type === 'CHAT_CHANNEL_MUTATION') {
               if (payload.action === 'delete' && payload.channelId) {
                 deletedChannelIdsRef.current.add(payload.channelId);
+                if (Array.isArray(payload.removedMsgIds)) {
+                  payload.removedMsgIds.forEach((id: string) => {
+                    if (id) deletedMessageIdsRef.current.add(id);
+                  });
+                }
+                persistDeletedTombstones();
                 setChannels(prev => prev.filter(c => c.id !== payload.channelId));
                 setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
                 if (activeChatRef.current.type === 'channel' && activeChatRef.current.id === payload.channelId) {
@@ -597,7 +779,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   setActiveChatType('channel');
                 }
               } else if (payload.channel && payload.channel.id) {
-                deletedChannelIdsRef.current.delete(payload.channel.id);
+                if (deletedChannelIdsRef.current.delete(payload.channel.id)) persistDeletedTombstones();
                 setChannels(prev => mergeSafeChannels(prev, [payload.channel]));
               }
             } else if (payload.type === 'CHAT_MESSAGES_READ') {
@@ -654,13 +836,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 )
               );
             } else if (payload.type === 'CHAT_DELETE') {
-              if (payload.messageId) deletedMessageIdsRef.current.add(payload.messageId);
+              if (payload.messageId) {
+                deletedMessageIdsRef.current.add(payload.messageId);
+                persistDeletedTombstones();
+              }
               setMessages(prev => prev.filter(m => m.id !== payload.messageId));
             } else if (payload.type === 'CHAT_CLEAR') {
               if (Array.isArray(payload.removedIds)) {
                 payload.removedIds.forEach((id: string) => {
                   if (id) deletedMessageIdsRef.current.add(id);
                 });
+                persistDeletedTombstones();
               }
               if (payload.channelId) {
                 setMessages(prev => prev.filter(m => m.channelId !== payload.channelId));
@@ -683,16 +869,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         es.onerror = () => {
           if (disposed) return;
+          const elapsed = Date.now() - sseOpenedAt;
           try {
             es.close();
           } catch {}
           eventSource = null;
+          if (!confirmedSse && elapsed < 2500) {
+            rapidErrorCount += 1;
+            if (rapidErrorCount >= 2) {
+              setSseSupported(false);
+              return;
+            }
+          }
+          if (!isSseSupported()) return;
           if (!reconnectTimer) {
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
-              if (!disposed) {
+              if (!disposed && isSseSupported()) {
                 connectSSE();
-                void fetchServerChat(false);
+                void fetchServerChat(false, false);
               }
             }, 3500);
           }
@@ -703,13 +898,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     connectSSE();
 
+    const unsubSseSupported = subscribeSseSupported(supported => {
+      if (!supported) {
+        closeEventSource();
+      } else if (!disposed && !eventSource) {
+        connectSSE();
+      }
+    });
+
     // Instant wake-up sync for mobile app switches, lock/unlock, network recovery & iOS BFCache
     const handleWakeSync = () => {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       void flushPendingOutbox();
-      void fetchServerChat(false);
-      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+      void fetchServerChat(false, true);
+      if (isSseSupported() && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
         connectSSE();
       }
     };
@@ -719,14 +922,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('pageshow', handleWakeSync);
     document.addEventListener('visibilitychange', handleWakeSync);
 
-    // Polling fallback every 3s when tab is visible (guarantees delivery even if mobile proxy buffers SSE)
-    const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void flushPendingOutbox();
-      void fetchServerChat(false);
-    }, 3000);
+    // Polling fallback (2.5s when SSE is off on Hostinger PHP, 3s when SSE is active)
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextPoll = () => {
+      if (disposed) return;
+      const delay = isSseSupported() ? 3000 : 2500;
+      pollTimer = setTimeout(() => {
+        if (disposed) return;
+        if (typeof document === 'undefined' || !document.hidden) {
+          void flushPendingOutbox();
+          void fetchServerChat(false, false);
+        }
+        scheduleNextPoll();
+      }, delay);
+    };
+    scheduleNextPoll();
 
-    // Firestore real-time fallback listeners (only attached when Express server API is unavailable)
+    // Firestore real-time fallback listeners (only attached when Express/Hostinger server API is unavailable)
     let unsubscribeMessages: (() => void) | null = null;
     let unsubscribeChannels: (() => void) | null = null;
 
@@ -776,9 +988,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (eventSource) eventSource.close();
-      clearInterval(pollInterval);
+      closeEventSource();
+      if (pollTimer) clearTimeout(pollTimer);
+      unsubSseSupported();
       window.removeEventListener('focus', handleWakeSync);
       window.removeEventListener('online', handleWakeSync);
       window.removeEventListener('pageshow', handleWakeSync);
@@ -786,7 +998,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubSyncMode();
       detachFallbackFirestoreChat();
     };
-  }, [isAuthenticated, currentUser?.id, maybeNotifyIncoming, persistOutbox]);
+  }, [isAuthenticated, currentUser?.id, maybeNotifyIncoming, persistOutbox, persistReadAcks, persistDeletedTombstones]);
 
   // Persist messages & channels to localStorage
   useEffect(() => {
@@ -881,11 +1093,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
         .then(res => {
           if (res.ok) {
-            pendingReadAcksRef.current.delete(ackKey);
+            if (pendingReadAcksRef.current.delete(ackKey)) persistReadAcks();
           } else if (toUpdate.length > 0) {
             const existing = pendingReadAcksRef.current.get(ackKey);
             const mergedIds = Array.from(new Set([...(existing?.messageIds || []), ...readPayload.messageIds]));
             pendingReadAcksRef.current.set(ackKey, { ...readPayload, messageIds: mergedIds });
+            persistReadAcks();
           }
         })
         .catch(err => {
@@ -894,6 +1107,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const existing = pendingReadAcksRef.current.get(ackKey);
             const mergedIds = Array.from(new Set([...(existing?.messageIds || []), ...readPayload.messageIds]));
             pendingReadAcksRef.current.set(ackKey, { ...readPayload, messageIds: mergedIds });
+            persistReadAcks();
           }
         });
 
@@ -901,7 +1115,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         markChatMessagesReadInFirestore(toUpdate, readerId, readAt).catch(() => {});
       }
     }
-  }, [currentUser]);
+  }, [currentUser, persistReadAcks]);
 
   // Switch active conversation
   const setActiveChat = useCallback((id: string, type: 'channel' | 'dm') => {
@@ -1102,7 +1316,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     notifiedIdsRef.current.add(newMessage.id);
-    deletedMessageIdsRef.current.delete(newMessage.id);
+    if (deletedMessageIdsRef.current.delete(newMessage.id)) persistDeletedTombstones();
     setMessages(prev =>
       mergeChatMessages(prev, [newMessage], {
         deletedIds: deletedMessageIdsRef.current,
@@ -1114,14 +1328,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       playTone();
     }
 
-    enqueueOutboxItem({ kind: 'message', data: newMessage });
+    const outboxEntry = { kind: 'message' as const, data: newMessage };
+    const sig = getOutboxItemSignature(outboxEntry);
+    enqueueOutboxItem(outboxEntry);
     fetch(apiUrl('/api/chat'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: newMessage })
     })
-      .then(res => {
-        if (res.ok) removeOutboxItem('message', newMessage.id);
+      .then(async res => {
+        if (res.ok && isJsonResponse(res)) {
+          removeOutboxItem('message', newMessage.id, sig);
+          const data = await res.json().catch(() => null);
+          detectEngineFromPayload(data);
+          if (data?.message?.id) {
+            setMessages(prev =>
+              mergeChatMessages(prev, [data.message], {
+                deletedIds: deletedMessageIdsRef.current,
+                excludeId: isDemoMessage
+              })
+            );
+          }
+        }
       })
       .catch(err => {
         console.warn('[Chat] Server broadcast queued for retry:', err);
@@ -1132,7 +1360,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (e) {
       console.warn('Firestore chat save fallback to local:', e);
     }
-  }, [currentUser, soundEnabled, team, enqueueOutboxItem, removeOutboxItem]);
+  }, [currentUser, soundEnabled, team, enqueueOutboxItem, removeOutboxItem, persistDeletedTombstones]);
 
   // Edit a sent message (sender only, synced via Server SSE + Firestore)
   const editMessage = useCallback(async (messageId: string, newText: string) => {
@@ -1165,7 +1393,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       )
     );
 
-    enqueueOutboxItem({ kind: 'message', data: updatedMsg });
+    const editEntry = { kind: 'message' as const, data: updatedMsg };
+    const editSig = getOutboxItemSignature(editEntry);
+    enqueueOutboxItem(editEntry);
     fetch(apiUrl('/api/chat/edit'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1175,8 +1405,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         editorId: currentUser.id
       })
     })
-      .then(res => {
-        if (res.ok) removeOutboxItem('message', updatedMsg.id);
+      .then(async res => {
+        if (res.ok && isJsonResponse(res)) {
+          removeOutboxItem('message', updatedMsg.id, editSig);
+          const data = await res.json().catch(() => null);
+          if (data?.message?.id) {
+            setMessages(prev =>
+              mergeChatMessages(prev, [data.message], {
+                deletedIds: deletedMessageIdsRef.current,
+                excludeId: isDemoMessage
+              })
+            );
+          }
+        }
       })
       .catch(err => {
         console.warn('[Chat] Server edit queued for retry:', err);
@@ -1248,6 +1489,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Delete message
   const deleteMessage = useCallback(async (messageId: string) => {
     deletedMessageIdsRef.current.add(messageId);
+    persistDeletedTombstones();
     setMessages(prev => prev.filter(m => m.id !== messageId));
 
     fetch(apiUrl('/api/chat/delete'), {
@@ -1259,26 +1501,34 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await deleteChatMessageFromFirestore(messageId);
     } catch {}
-  }, []);
+  }, [persistDeletedTombstones]);
 
   // Persist a channel / group helper
   const persistChannel = useCallback(async (channel: ChatChannel) => {
-    deletedChannelIdsRef.current.delete(channel.id);
+    if (deletedChannelIdsRef.current.delete(channel.id)) persistDeletedTombstones();
     setChannels(prev => mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, [channel], deletedChannelIdsRef.current));
-    enqueueOutboxItem({ kind: 'channel', data: channel });
+    const chEntry = { kind: 'channel' as const, data: channel };
+    const chSig = getOutboxItemSignature(chEntry);
+    enqueueOutboxItem(chEntry);
     fetch(apiUrl('/api/chat/channels'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel })
     })
-      .then(res => {
-        if (res.ok) removeOutboxItem('channel', channel.id);
+      .then(async res => {
+        if (res.ok && isJsonResponse(res)) {
+          removeOutboxItem('channel', channel.id, chSig);
+          const data = await res.json().catch(() => null);
+          if (data?.channel?.id) {
+            setChannels(prev => mergeChatChannels(INITIAL_CHAT_CHANNELS, prev, [data.channel], deletedChannelIdsRef.current));
+          }
+        }
       })
       .catch(err => {
         console.warn('[Chat] Save channel queued for retry:', err);
       });
     await saveChatChannelToFirestore(channel).catch(() => {});
-  }, [enqueueOutboxItem, removeOutboxItem]);
+  }, [enqueueOutboxItem, removeOutboxItem, persistDeletedTombstones]);
 
   // Create public channel
   const createChannel = useCallback((newChan: Omit<ChatChannel, 'createdAt' | 'createdById'>) => {
@@ -1422,6 +1672,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     messagesRef.current
       .filter(m => m.channelId === channelId && m.id)
       .forEach(m => deletedMessageIdsRef.current.add(m.id));
+    persistDeletedTombstones();
     setChannels(prev => prev.filter(c => c.id !== channelId));
     setMessages(prev => prev.filter(m => m.channelId !== channelId));
     if (activeChatRef.current.type === 'channel' && activeChatRef.current.id === channelId) {
@@ -1434,13 +1685,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       body: JSON.stringify({ channelId })
     }).catch(() => {});
     await deleteChatChannelFromFirestore(channelId).catch(() => {});
-  }, []);
+  }, [persistDeletedTombstones]);
 
   // Clear all non-self messages (admin reset)
   const clearAllMessages = useCallback(async () => {
     messagesRef.current
       .filter(m => !isSelfChatMessage(m, channelsRef.current) && m.id)
       .forEach(m => deletedMessageIdsRef.current.add(m.id));
+    persistDeletedTombstones();
     setMessages(prev => prev.filter(m => isSelfChatMessage(m, channelsRef.current)));
 
     fetch(apiUrl('/api/chat/clear'), {
@@ -1450,7 +1702,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }).catch(() => {});
 
     await clearAllChatMessagesFromFirestore();
-  }, []);
+  }, [persistDeletedTombstones]);
 
   // Clear current active conversation messages (syncs both channels and 1-on-1 DMs across devices)
   const clearCurrentChat = useCallback(async () => {
@@ -1467,6 +1719,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     toDelete.forEach(d => {
       if (d.id) deletedMessageIdsRef.current.add(d.id);
     });
+    persistDeletedTombstones();
     setMessages(prev => prev.filter(m => !toDelete.some(d => d.id === m.id)));
 
     if (activeChatType === 'channel') {
@@ -1486,7 +1739,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     for (const msg of toDelete) {
       await deleteChatMessageFromFirestore(msg.id);
     }
-  }, [activeChatId, activeChatType, currentUser]);
+  }, [activeChatId, activeChatType, currentUser, persistDeletedTombstones]);
 
   const activeChannel = useMemo(() => {
     if (activeChatType !== 'channel') return null;

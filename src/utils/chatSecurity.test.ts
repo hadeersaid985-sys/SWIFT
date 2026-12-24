@@ -15,7 +15,10 @@ import {
   mergeChatChannels,
   mergeChatMessages,
   sortChatMembersByActivity,
-  sortChatChannelsByActivity
+  sortChatChannelsByActivity,
+  getOutboxItemSignature,
+  reconcileOutboxAfterFlush,
+  pruneDeletedChatState
 } from './chatSecurity';
 import { ChatChannel, ChatMessage, TeamMember } from '../types/crm';
 
@@ -729,3 +732,48 @@ test('sortChatChannelsByActivity moves active and unread groups/channels to top'
   });
   assert.deepEqual(sorted.map(c => c.id), ['unread', 'read-new', 'read-old', 'empty']);
 });
+
+test('reconcileOutboxAfterFlush removes only exact succeeded items and preserves new/edited concurrent entries', () => {
+  const m1v1 = { kind: 'message' as const, data: { id: 'm1', updatedAt: '2026-12-24T10:00:00.000Z' } };
+  const m1v2 = { kind: 'message' as const, data: { id: 'm1', updatedAt: '2026-12-24T10:00:05.000Z' } };
+  const m2 = { kind: 'message' as const, data: { id: 'm2', updatedAt: '2026-12-24T10:00:01.000Z' } };
+  const m3 = { kind: 'message' as const, data: { id: 'm3', updatedAt: '2026-12-24T10:00:06.000Z' } };
+  const ch1 = { kind: 'channel' as const, data: { id: 'grp-1', updatedAt: '2026-12-24T10:00:02.000Z' } };
+
+  // During flush, m1v1 and ch1 succeeded, while m2 failed, m1 was edited to m1v2, and m3 was newly queued
+  const succeeded = new Set([getOutboxItemSignature(m1v1), getOutboxItemSignature(ch1)]);
+  const liveQueue = [m1v2, m2, m3, ch1];
+
+  const remaining = reconcileOutboxAfterFlush(liveQueue, succeeded);
+  assert.deepEqual(
+    remaining.map(x => `${x.kind}:${x.data.id}:${x.data.updatedAt}`),
+    [
+      'message:m1:2026-12-24T10:00:05.000Z',
+      'message:m2:2026-12-24T10:00:01.000Z',
+      'message:m3:2026-12-24T10:00:06.000Z'
+    ]
+  );
+});
+
+test('pruneDeletedChatState removes tombstoned messages, channels, and messages belonging to deleted channels', () => {
+  const chs: ChatChannel[] = [
+    { id: 'general', name: 'General', description: '', icon: '#', createdAt: '2026-12-01T00:00:00.000Z' },
+    { id: 'grp-old', name: 'Old Group', description: '', icon: '#', createdAt: '2026-12-01T00:00:00.000Z' }
+  ];
+  const msgs: ChatMessage[] = [
+    { id: 'keep-1', channelId: 'general', senderId: 'u1', senderName: 'A', senderAvatar: '', text: 'keep', timestamp: '2026-12-24T10:00:00.000Z' },
+    { id: 'del-msg', channelId: 'general', senderId: 'u1', senderName: 'A', senderAvatar: '', text: 'deleted', timestamp: '2026-12-24T10:01:00.000Z' },
+    { id: 'orphan-ch-msg', channelId: 'grp-old', senderId: 'u1', senderName: 'A', senderAvatar: '', text: 'gone group', timestamp: '2026-12-24T10:02:00.000Z' }
+  ];
+
+  const pruned = pruneDeletedChatState(msgs, chs, new Set(['del-msg']), new Set(['grp-old']));
+  assert.equal(pruned.channelsChanged, true);
+  assert.equal(pruned.messagesChanged, true);
+  assert.deepEqual(pruned.channels.map(c => c.id), ['general']);
+  assert.deepEqual(pruned.messages.map(m => m.id), ['keep-1']);
+
+  const unchanged = pruneDeletedChatState(pruned.messages, pruned.channels, new Set(['del-msg']), new Set(['grp-old']));
+  assert.equal(unchanged.channelsChanged, false);
+  assert.equal(unchanged.messagesChanged, false);
+});
+

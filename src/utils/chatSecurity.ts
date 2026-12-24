@@ -786,3 +786,61 @@ export function sortChatChannelsByActivity({
     .sort((a, b) => compareChatActivity(a.key, b.key))
     .map(entry => entry.channel);
 }
+
+export interface ChatOutboxEntryLike {
+  kind: 'message' | 'channel';
+  data: {
+    id: string;
+    updatedAt?: string;
+  };
+}
+
+export function getOutboxItemSignature(item: ChatOutboxEntryLike): string {
+  return `${item.kind}::${item.data?.id || ''}::${item.data?.updatedAt || ''}`;
+}
+
+/**
+ * Reconciles the live outbox queue after an async flush finishes.
+ * Removes ONLY the exact (kind, id, updatedAt) items that succeeded during the flush,
+ * so any new messages or newer edits enqueued concurrently are never dropped.
+ */
+export function reconcileOutboxAfterFlush<T extends ChatOutboxEntryLike>(
+  currentQueue: T[],
+  succeededSignatures: Set<string>
+): T[] {
+  if (succeededSignatures.size === 0) return currentQueue;
+  return currentQueue.filter(item => !succeededSignatures.has(getOutboxItemSignature(item)));
+}
+
+/**
+ * Applies deletion tombstones to current local messages and channels even when
+ * the server returns empty arrays (e.g. after clearing a chat or deleting a group).
+ */
+export function pruneDeletedChatState(
+  messages: ChatMessage[],
+  channels: ChatChannel[],
+  deletedMessageIds: Set<string>,
+  deletedChannelIds: Set<string>
+): { messages: ChatMessage[]; channels: ChatChannel[]; messagesChanged: boolean; channelsChanged: boolean } {
+  const nextChannels =
+    deletedChannelIds.size > 0
+      ? channels.filter(c => c?.id && !deletedChannelIds.has(c.id))
+      : channels;
+  const nextMessages =
+    deletedMessageIds.size > 0 || deletedChannelIds.size > 0
+      ? messages.filter(
+          m =>
+            m?.id &&
+            !deletedMessageIds.has(m.id) &&
+            !(m.channelId && deletedChannelIds.has(m.channelId))
+        )
+      : messages;
+
+  return {
+    messages: nextMessages,
+    channels: nextChannels,
+    messagesChanged: nextMessages.length !== messages.length,
+    channelsChanged: nextChannels.length !== channels.length
+  };
+}
+
