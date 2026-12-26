@@ -6,9 +6,27 @@ import { useCRM } from '../../context/CRMContext';
 const FINANCE_PIN_STORAGE_KEY = 'swiftmynd_finance_pin_unlocked';
 const FINANCE_LOCK_EVENT = 'swiftmynd:finance-vault-lock';
 
+let memoryVaultToken = '';
+
+export function getFinanceVaultToken(): string {
+  return memoryVaultToken;
+}
+
+export function setFinanceVaultToken(token: string): void {
+  memoryVaultToken = typeof token === 'string' ? token : '';
+}
+
 export function lockFinanceVault(): void {
+  const prev = memoryVaultToken;
+  memoryVaultToken = '';
   try {
     sessionStorage.removeItem(FINANCE_PIN_STORAGE_KEY);
+    if (prev) {
+      fetch(apiUrl('/api/finance/pin/lock'), {
+        method: 'POST',
+        headers: { 'X-Vault-Token': prev }
+      }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent(FINANCE_LOCK_EVENT));
   } catch {}
 }
@@ -87,6 +105,9 @@ export const FinancePinGate: React.FC<FinancePinGateProps> = ({
       if (!resp.ok || !data?.ok) {
         setError(data?.error || 'الرمز السري غير صحيح');
         return;
+      }
+      if (typeof data.vaultToken === 'string') {
+        setFinanceVaultToken(data.vaultToken);
       }
       try {
         sessionStorage.setItem(FINANCE_PIN_STORAGE_KEY, 'true');

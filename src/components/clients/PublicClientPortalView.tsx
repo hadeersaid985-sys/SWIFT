@@ -10,7 +10,10 @@ import {
   UserCheck,
   Sparkles,
   AlertCircle,
-  Layers
+  Layers,
+  CalendarDays,
+  MessageSquare,
+  Send
 } from 'lucide-react';
 import { PublicClientPortalPayload } from '../../utils/crmPowerFeatures';
 import { SwiftMyndLogo } from '../common/SwiftMyndLogo';
@@ -25,6 +28,51 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed'>('all');
+  const [calendarFilter, setCalendarFilter] = useState<'all' | 'awaiting_approval' | 'approved' | 'revision_requested'>('all');
+  const [revisionItemId, setRevisionItemId] = useState<string | null>(null);
+  const [revisionNote, setRevisionNote] = useState('');
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [portalToast, setPortalToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  const handleContentRespond = async (itemId: string, decision: 'approved' | 'revision_requested', noteText?: string) => {
+    setSubmittingId(itemId);
+    setPortalToast(null);
+    try {
+      const res = await fetch(
+        apiUrl(`/api/public/client-portal/${encodeURIComponent(token)}/content/${encodeURIComponent(itemId)}/respond`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, note: noteText || '' })
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.ok) {
+        setPortalToast({ type: 'err', msg: body.error || 'تعذر حفظ ردك حالياً، حاول مرة أخرى.' });
+        return;
+      }
+      setData(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          contentCalendar: (prev.contentCalendar || []).map(item =>
+            item.id === itemId ? { ...item, ...body.item } : item
+          )
+        };
+      });
+      setRevisionItemId(null);
+      setRevisionNote('');
+      setPortalToast({
+        type: 'ok',
+        msg: decision === 'approved' ? 'تم تسجيل موافقتك بنجاح ✅' : 'تم إرسال ملاحظة التعديل لفريق العمل بنجاح ✏️'
+      });
+      setTimeout(() => setPortalToast(null), 4000);
+    } catch {
+      setPortalToast({ type: 'err', msg: 'تعذر الاتصال بالخادم، يرجى المحاولة بعد قليل.' });
+    } finally {
+      setSubmittingId(null);
+    }
+  };
 
   const fetchPortal = useCallback(async () => {
     setLoading(true);
@@ -114,7 +162,7 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>رابط خاص • عرض فقط</span>
+              <span>بوابة خاصة بالعميل</span>
             </span>
             <button
               type="button"
@@ -343,6 +391,177 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
             )}
           </div>
         </section>
+
+        {/* Content Calendar & One-Click Client Approval */}
+        {(data.contentCalendar && data.contentCalendar.length > 0) && (
+          <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs" data-testid="portal-content-calendar">
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <CalendarDays className="w-5 h-5 text-indigo-600" />
+                  <span>تقويم المحتوى وموافقة الشهر</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  راجع البوستات والمقالات واضغط «موافق» أو اكتب ملاحظة تعديل مباشرة لفريق العمل.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'all', label: `الكل (${data.contentCalendar.length})` },
+                  { key: 'awaiting_approval', label: `بانتظار موافقتك (${data.contentCalendar.filter(c => c.status === 'awaiting_approval').length})` },
+                  { key: 'approved', label: `موافق عليه (${data.contentCalendar.filter(c => c.status === 'approved').length})` },
+                  { key: 'revision_requested', label: `طلب تعديل (${data.contentCalendar.filter(c => c.status === 'revision_requested').length})` }
+                ].map(t => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setCalendarFilter(t.key as any)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                      calendarFilter === t.key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {portalToast && (
+              <div className={`mx-4 sm:mx-5 mt-4 p-3 rounded-2xl text-xs font-black border ${
+                portalToast.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}>
+                {portalToast.msg}
+              </div>
+            )}
+
+            <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+              {data.contentCalendar
+                .filter(c => calendarFilter === 'all' || c.status === calendarFilter)
+                .map(item => {
+                  const typeLabel =
+                    item.contentType === 'reel' ? 'ريلز / فيديو' :
+                    item.contentType === 'article' ? 'مقال SEO' :
+                    item.contentType === 'story' ? 'ستوري' :
+                    item.contentType === 'ad' ? 'إعلان' :
+                    item.contentType === 'design' ? 'تصميم' : 'بوست';
+                  const isApproved = item.status === 'approved';
+                  const isRevReq = item.status === 'revision_requested';
+                  const isPublished = item.status === 'published';
+                  const isEditingThis = revisionItemId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-2xl border p-4 space-y-3 ${
+                        isApproved ? 'border-emerald-200 bg-emerald-50/20' :
+                        isRevReq ? 'border-rose-200 bg-rose-50/20' :
+                        'border-slate-200 bg-slate-50/40'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-slate-600">{item.publishDate}</span>
+                          <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold">
+                            {typeLabel} • {item.platform}
+                          </span>
+                        </div>
+                        <span className={`px-2.5 py-0.5 rounded-full font-black ${
+                          isApproved ? 'bg-emerald-100 text-emerald-800' :
+                          isRevReq ? 'bg-rose-100 text-rose-800' :
+                          isPublished ? 'bg-indigo-100 text-indigo-800' :
+                          'bg-amber-100 text-amber-800'
+                        }`}>
+                          {isApproved ? 'تمت الموافقة ✓' : isRevReq ? 'تم إرسال طلب تعديل' : isPublished ? 'تم النشر' : 'بانتظار موافقتك'}
+                        </span>
+                      </div>
+
+                      <div>
+                        <h3 className="text-sm font-black text-slate-900">{item.title}</h3>
+                        {item.captionOrBrief && (
+                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed whitespace-pre-line">
+                            {item.captionOrBrief}
+                          </p>
+                        )}
+                      </div>
+
+                      {item.mediaUrl && (
+                        <a
+                          href={item.mediaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:underline"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>معاينة التصميم أو الملف</span>
+                        </a>
+                      )}
+
+                      {item.clientNote && (
+                        <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-700">
+                          <strong className="text-slate-900">ملاحظتك المرسلة: </strong>
+                          <span>{item.clientNote}</span>
+                        </div>
+                      )}
+
+                      {!isPublished && (
+                        <div className="pt-2 border-t border-slate-200/80 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={submittingId === item.id || isApproved}
+                              onClick={() => handleContentRespond(item.id, 'approved')}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors ${
+                                isApproved
+                                  ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>{isApproved ? 'تمت الموافقة' : 'موافق ✓'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRevisionItemId(isEditingThis ? null : item.id);
+                                setRevisionNote(item.clientNote || '');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black cursor-pointer"
+                            >
+                              <MessageSquare className="w-4 h-4" />
+                              <span>طلب تعديل</span>
+                            </button>
+                          </div>
+
+                          {isEditingThis && (
+                            <div className="space-y-2">
+                              <textarea
+                                rows={2}
+                                value={revisionNote}
+                                onChange={e => setRevisionNote(e.target.value)}
+                                placeholder="اكتب التعديل المطلوب باختصار..."
+                                className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-rose-200"
+                              />
+                              <button
+                                type="button"
+                                disabled={submittingId === item.id || !revisionNote.trim()}
+                                onClick={() => handleContentRespond(item.id, 'revision_requested', revisionNote.trim())}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>إرسال ملاحظة التعديل</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
       </main>
 
       <footer className="py-5 text-center text-[11px] text-slate-400 border-t border-slate-200 bg-white">

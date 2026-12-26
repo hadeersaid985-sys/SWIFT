@@ -52,7 +52,9 @@ import {
   Percent,
   Activity,
   Target,
-  Award
+  Award,
+  KeyRound,
+  RotateCcw
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { apiUrl } from '../../utils/apiConfig';
@@ -94,6 +96,9 @@ import { CashFlowForecastPanel } from './CashFlowForecastPanel';
 import { TeamEfficiencyPanel } from './TeamEfficiencyPanel';
 import { KpiBonusPanel } from './KpiBonusPanel';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
+import { AccountantQuarterlyPanel } from './AccountantQuarterlyPanel';
+import { ClientCredentialsVaultPanel } from './ClientCredentialsVaultPanel';
+import { RevisionsTrackerPanel } from './RevisionsTrackerPanel';
 import {
   getInstallmentAlerts,
   computeAttendancePayrollAdjustment
@@ -315,6 +320,9 @@ export const FinancialSystemView: React.FC = () => {
     | 'cashflow'
     | 'efficiency'
     | 'kpi_bonus'
+    | 'accountant_pack'
+    | 'credentials_vault'
+    | 'revisions'
     | 'alerts'
     | 'profitability'
     | 'clients'
@@ -1171,6 +1179,42 @@ export const FinancialSystemView: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('accountant_pack')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'accountant_pack'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-800 bg-slate-100 hover:bg-slate-200'
+          }`}
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>ملف المحاسب (ربع سنوي) 🔒</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('credentials_vault')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'credentials_vault'
+              ? 'bg-indigo-700 text-white shadow-xs'
+              : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100'
+          }`}
+        >
+          <KeyRound className="w-4 h-4" />
+          <span>خزنة حسابات العملاء 🔒</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('revisions')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'revisions'
+              ? 'bg-rose-700 text-white shadow-xs'
+              : 'text-rose-800 bg-rose-50 hover:bg-rose-100'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>عداد التعديلات 🔒</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('alerts')}
           className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'alerts'
@@ -1343,6 +1387,28 @@ export const FinancialSystemView: React.FC = () => {
             setTimeout(() => setPayrollSyncNotice(''), 6000);
           }}
         />
+      )}
+
+      {/* TAB: ACCOUNTANT QUARTERLY PACKAGE (ADMIN ONLY) */}
+      {activeTab === 'accountant_pack' && (
+        <AccountantQuarterlyPanel
+          contracts={clientFinancialContracts}
+          companyExpenses={companyExpenses}
+          monthlyPayrolls={monthlyPayrolls}
+          clientRenewals={clientRenewals}
+          currency={currency}
+          brandName={brandConfig?.brandName || 'SWIFTMYND'}
+        />
+      )}
+
+      {/* TAB: CLIENT CREDENTIALS VAULT (ADMIN ONLY) */}
+      {activeTab === 'credentials_vault' && (
+        <ClientCredentialsVaultPanel clientRenewals={clientRenewals} />
+      )}
+
+      {/* TAB: REVISIONS TRACKER (ADMIN ONLY) */}
+      {activeTab === 'revisions' && (
+        <RevisionsTrackerPanel clientRenewals={clientRenewals} currency={currency} />
       )}
 
       {/* TAB: INSTALLMENT DUE ALERTS & DOMAIN/HOSTING RENEWALS */}

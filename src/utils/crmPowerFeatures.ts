@@ -4,12 +4,14 @@ import type {
   AttendanceRecord,
   BrandConfig,
   CallLog,
+  ClientContentCalendarItem,
   ClientFinancialContract,
   ClientInvoice,
   ClientRenewal,
   FinancialTransaction,
   Lead,
   Meeting,
+  PublicPortalContentItem,
   Task,
   TeamMember
 } from '../types/crm';
@@ -928,6 +930,7 @@ export interface PublicClientPortalPayload {
     currentMonthLabel: string;
   };
   deliverables: PublicPortalDeliverable[];
+  contentCalendar?: PublicPortalContentItem[];
   generatedAt: string;
 }
 
@@ -968,10 +971,11 @@ export function buildPublicClientPortalPayload(params: {
   token: string;
   clientRenewals: ClientRenewal[];
   tasks: Task[];
+  contentCalendar?: ClientContentCalendarItem[];
   brandConfig?: Partial<BrandConfig> | null;
   now?: Date;
 }): PublicClientPortalPayload | null {
-  const { token, clientRenewals, tasks, brandConfig, now = new Date() } = params;
+  const { token, clientRenewals, tasks, contentCalendar = [], brandConfig, now = new Date() } = params;
   if (!isValidPortalShareToken(token)) return null;
 
   const client = (clientRenewals || []).find(
@@ -1092,6 +1096,22 @@ export function buildPublicClientPortalPayload(params: {
       currentMonthLabel
     },
     deliverables,
+    contentCalendar: (contentCalendar || [])
+      .filter(item => item && item.clientId === client.id && item.status !== 'draft')
+      .map(item => ({
+        id: item.id,
+        month: item.month,
+        publishDate: item.publishDate,
+        contentType: item.contentType,
+        platform: item.platform,
+        title: item.title,
+        captionOrBrief: item.captionOrBrief,
+        mediaUrl: sanitizeSafePublicUrl(item.mediaUrl),
+        status: item.status as Exclude<ClientContentCalendarItem['status'], 'draft'>,
+        clientNote: item.clientNote,
+        clientRespondedAt: item.clientRespondedAt
+      }))
+      .sort((a, b) => a.publishDate.localeCompare(b.publishDate)),
     generatedAt: now.toISOString()
   };
 }

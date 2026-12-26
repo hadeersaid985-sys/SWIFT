@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import { apiUrl } from '../../utils/apiConfig';
 import { ClientFinancialFileModal } from '../finance/ClientFinancialFileModal';
+import { ClientCredentialsVaultPanel } from '../finance/ClientCredentialsVaultPanel';
+import { RevisionsTrackerPanel } from '../finance/RevisionsTrackerPanel';
+import { ContentCalendarAdminPanel } from '../clients/ContentCalendarAdminPanel';
 import { DomainHostingTrackerCard } from '../clients/DomainHostingTrackerCard';
 import { getDomainHostingAlerts, getTodayIsoDate } from '../../utils/swiftSmartFeatures';
-import { Wallet, Lock } from 'lucide-react';
+import { Wallet, Lock, KeyRound } from 'lucide-react';
 import {
   Bell,
   Calendar,
@@ -129,17 +132,17 @@ export const ClientRenewalsView: React.FC = () => {
 
   const [financialFileRenewal, setFinancialFileRenewal] = useState<ClientRenewal | null>(null);
 
-  // Subtabs: 'account_tasks' (تاسكات الشهر ومتابعة الإنجاز), 'client_dossiers' (ملفات العملاء والشيتات للتيم), 'renewals_list' (مواعيد التجديد), 'timeline', 'coaching_offers', 'swift_accounts'
-  const [activeRenewalSubTab, setActiveRenewalSubTabState] = useState<'account_tasks' | 'client_dossiers' | 'renewals_list' | 'timeline' | 'coaching_offers' | 'swift_accounts'>(() => {
+  // Subtabs: 'account_tasks', 'client_dossiers', 'renewals_list', 'timeline', 'coaching_offers', 'swift_accounts', plus admin-only 'content_calendar', 'credentials_vault', 'revisions'
+  const [activeRenewalSubTab, setActiveRenewalSubTabState] = useState<'account_tasks' | 'client_dossiers' | 'renewals_list' | 'timeline' | 'coaching_offers' | 'swift_accounts' | 'content_calendar' | 'credentials_vault' | 'revisions'>(() => {
     try {
       if (typeof window !== 'undefined') {
         const searchParams = new URLSearchParams(window.location.search);
         const urlSub = searchParams.get('subtab');
-        if (urlSub && ['account_tasks', 'client_dossiers', 'renewals_list', 'timeline', 'coaching_offers', 'swift_accounts'].includes(urlSub)) {
+        if (urlSub && ['account_tasks', 'client_dossiers', 'renewals_list', 'timeline', 'coaching_offers', 'swift_accounts', 'content_calendar', 'credentials_vault', 'revisions'].includes(urlSub)) {
           return urlSub as any;
         }
         const saved = localStorage.getItem('swiftmynd_crm_renewals_subtab');
-        if (saved && ['account_tasks', 'client_dossiers', 'renewals_list', 'timeline', 'coaching_offers', 'swift_accounts'].includes(saved)) {
+        if (saved && ['account_tasks', 'client_dossiers', 'renewals_list', 'timeline', 'coaching_offers', 'swift_accounts', 'content_calendar', 'credentials_vault', 'revisions'].includes(saved)) {
           return saved as any;
         }
       }
@@ -147,7 +150,7 @@ export const ClientRenewalsView: React.FC = () => {
     return 'client_dossiers';
   });
 
-  const setActiveRenewalSubTab = (tab: 'account_tasks' | 'client_dossiers' | 'renewals_list' | 'timeline' | 'coaching_offers' | 'swift_accounts') => {
+  const setActiveRenewalSubTab = (tab: 'account_tasks' | 'client_dossiers' | 'renewals_list' | 'timeline' | 'coaching_offers' | 'swift_accounts' | 'content_calendar' | 'credentials_vault' | 'revisions') => {
     setActiveRenewalSubTabState(tab);
     try {
       localStorage.setItem('swiftmynd_crm_renewals_subtab', tab);
@@ -168,7 +171,7 @@ export const ClientRenewalsView: React.FC = () => {
 
   // Client Dossier & Sheet States (ملف كل عميل وفولدر المستندات وتوزيع التيم والتواصل)
   const [selectedClientForDossier, setSelectedClientForDossier] = useState<ClientRenewal | null>(null);
-  const [dossierActiveTab, setDossierActiveTab] = useState<'folder' | 'team_visibility' | 'notes' | 'overview' | 'tasks' | 'communications'>('communications');
+  const [dossierActiveTab, setDossierActiveTab] = useState<'folder' | 'team_visibility' | 'notes' | 'overview' | 'tasks' | 'communications' | 'calendar' | 'revisions' | 'vault'>('communications');
   const [showAddFileModal, setShowAddFileModal] = useState(false);
 
   // Quick Communication states in Client Dossier
@@ -1209,6 +1212,46 @@ export const ClientRenewalsView: React.FC = () => {
             <Zap className="w-4 h-4 text-amber-500" />
             <span>طلبات واكونتات سويفت ⚡</span>
           </button>
+
+          {isStrictAdmin && (
+            <>
+              <button
+                onClick={() => setActiveRenewalSubTab('content_calendar')}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+                  activeRenewalSubTab === 'content_calendar'
+                    ? 'bg-indigo-600 text-white shadow-2xs font-black'
+                    : 'text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100'
+                }`}
+              >
+                <Calendar className="w-4 h-4" />
+                <span>تقويم المحتوى والموافقات</span>
+              </button>
+
+              <button
+                onClick={() => setActiveRenewalSubTab('revisions')}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+                  activeRenewalSubTab === 'revisions'
+                    ? 'bg-rose-600 text-white shadow-2xs font-black'
+                    : 'text-rose-700 bg-rose-50/70 hover:bg-rose-100'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>عداد التعديلات 🔒</span>
+              </button>
+
+              <button
+                onClick={() => setActiveRenewalSubTab('credentials_vault')}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition-all cursor-pointer ${
+                  activeRenewalSubTab === 'credentials_vault'
+                    ? 'bg-slate-900 text-white shadow-2xs font-black'
+                    : 'text-slate-800 bg-slate-200/70 hover:bg-slate-300/70'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>خزنة حسابات العملاء 🔒</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -2556,6 +2599,30 @@ export const ClientRenewalsView: React.FC = () => {
     </div>
   )}
 
+      {/* ADMIN-ONLY: CONTENT CALENDAR & CLIENT PORTAL APPROVAL */}
+      {activeRenewalSubTab === 'content_calendar' && isStrictAdmin && (
+        <div className="animate-in fade-in">
+          <ContentCalendarAdminPanel clientRenewals={clientRenewals} />
+        </div>
+      )}
+
+      {/* ADMIN-ONLY: REVISIONS TRACKER */}
+      {activeRenewalSubTab === 'revisions' && isStrictAdmin && (
+        <div className="animate-in fade-in">
+          <RevisionsTrackerPanel
+            clientRenewals={clientRenewals}
+            currency={brandConfig?.systemCurrency || 'ج.م'}
+          />
+        </div>
+      )}
+
+      {/* ADMIN-ONLY: CLIENT CREDENTIALS VAULT */}
+      {activeRenewalSubTab === 'credentials_vault' && isStrictAdmin && (
+        <div className="animate-in fade-in">
+          <ClientCredentialsVaultPanel clientRenewals={clientRenewals} />
+        </div>
+      )}
+
       {/* MODE 2: TIMELINE & SUBSCRIPTION LIFECYCLE (مواعيد وتفاصيل كل اكونت من ساعات اشترك وجدد معانا كل ده للادمن بس) */}
       {activeRenewalSubTab === 'timeline' && isManager && (
         <div className="space-y-4 animate-in fade-in">
@@ -3679,7 +3746,75 @@ export const ClientRenewalsView: React.FC = () => {
                 <CheckSquare className="w-4 h-4" />
                 <span>المهام المرتبطة</span>
               </button>
+
+              {isStrictAdmin && (
+                <>
+                  <button
+                    onClick={() => setDossierActiveTab('calendar')}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all cursor-pointer shrink-0 ${
+                      dossierActiveTab === 'calendar'
+                        ? 'bg-indigo-700 text-white shadow-xs font-black'
+                        : 'text-indigo-700 hover:bg-indigo-50'
+                    }`}
+                  >
+                    <Calendar className="w-4 h-4" />
+                    <span>تقويم المحتوى</span>
+                  </button>
+
+                  <button
+                    onClick={() => setDossierActiveTab('revisions')}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all cursor-pointer shrink-0 ${
+                      dossierActiveTab === 'revisions'
+                        ? 'bg-rose-600 text-white shadow-xs font-black'
+                        : 'text-rose-700 hover:bg-rose-50'
+                    }`}
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>عداد التعديلات 🔒</span>
+                  </button>
+
+                  <button
+                    onClick={() => setDossierActiveTab('vault')}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl transition-all cursor-pointer shrink-0 ${
+                      dossierActiveTab === 'vault'
+                        ? 'bg-slate-900 text-white shadow-xs font-black'
+                        : 'text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>خزنة الحسابات 🔒</span>
+                  </button>
+                </>
+              )}
             </div>
+
+            {isStrictAdmin && dossierActiveTab === 'calendar' && (
+              <div className="animate-in fade-in">
+                <ContentCalendarAdminPanel
+                  clientRenewals={clientRenewals}
+                  fixedClientId={currentDossierClient.id}
+                />
+              </div>
+            )}
+
+            {isStrictAdmin && dossierActiveTab === 'revisions' && (
+              <div className="animate-in fade-in">
+                <RevisionsTrackerPanel
+                  clientRenewals={clientRenewals}
+                  currency={brandConfig?.systemCurrency || 'ج.م'}
+                  fixedClientId={currentDossierClient.id}
+                />
+              </div>
+            )}
+
+            {isStrictAdmin && dossierActiveTab === 'vault' && (
+              <div className="animate-in fade-in">
+                <ClientCredentialsVaultPanel
+                  clientRenewals={clientRenewals}
+                  fixedClientId={currentDossierClient.id}
+                />
+              </div>
+            )}
 
             {/* TAB 1: فولدر المستندات والملفات (التحكم في ظهور الملفات لكل موظف) */}
             {dossierActiveTab === 'folder' && (

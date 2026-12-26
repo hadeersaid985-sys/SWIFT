@@ -1417,4 +1417,181 @@ export interface ClientOffboardingRecord {
   updatedAt?: string;
 }
 
+// ==================== ملف المحاسب القانوني (ملخص ربع سنوي) ====================
+export interface QuarterlyAccountantPaymentRow {
+  id: string;
+  date: string;
+  clientName: string;
+  companyName: string;
+  serviceTitle: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  referenceNumber?: string;
+  source: 'دفعة عقد' | 'فاتورة' | 'تجديد اشتراك';
+}
 
+export interface QuarterlyAccountantExpenseRow {
+  id: string;
+  date: string;
+  category: string;
+  description: string;
+  vendorName?: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  referenceNumber?: string;
+}
+
+export interface QuarterlyAccountantPayrollRow {
+  id: string;
+  month: string;
+  memberName: string;
+  baseSalary: number;
+  bonuses: number;
+  deductions: number;
+  netPaid: number;
+  status: string;
+  currency: string;
+}
+
+export interface QuarterlyPaymentMethodSummary {
+  method: string;
+  inflow: number;
+  outflow: number;
+  net: number;
+  transactionsCount: number;
+}
+
+export interface QuarterlyAccountantPackage {
+  year: number;
+  quarter: 1 | 2 | 3 | 4;
+  label: string;
+  startDate: string;
+  endDate: string;
+  currency: string;
+  vatRatePercent: number;
+  withholdingRatePercent: number;
+  totals: {
+    totalCollectedRevenue: number;
+    totalExpenses: number;
+    totalPayroll: number;
+    totalOutflow: number;
+    netBeforeTax: number;
+    estimatedVatOutput: number;
+    estimatedVatInput: number;
+    netVatPayable: number;
+    estimatedWithholdingTax: number;
+    netAfterTax: number;
+  };
+  revenueRows: QuarterlyAccountantPaymentRow[];
+  expenseRows: QuarterlyAccountantExpenseRow[];
+  payrollRows: QuarterlyAccountantPayrollRow[];
+  paymentMethodBreakdown: QuarterlyPaymentMethodSummary[];
+}
+
+// ==================== خزنة حسابات العملاء (Admin Only) ====================
+export type ClientCredentialCategory = 'social' | 'website' | 'ads' | 'tools' | 'other';
+
+export interface ClientCredentialEntry {
+  id: string;
+  clientId: string;
+  clientName: string;
+  category: ClientCredentialCategory;
+  platform: string; // e.g. Instagram, Meta Ads, WordPress, cPanel
+  loginUrl?: string;
+  usernameOrEmail: string;
+  password: string;
+  twoFactorNote?: string;
+  notes?: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
+// ==================== عداد التعديلات وطلبات العميل (Admin Only) ====================
+export interface ClientRevisionConfig {
+  clientId: string;
+  clientName: string;
+  monthlyLimit: number;
+  extraRevisionFee: number;
+  currency: string;
+  updatedAt: string;
+}
+
+export type RevisionRequestCategory = 'تصميم' | 'محتوى' | 'فيديو' | 'موقع' | 'إعلان' | 'أخرى';
+export type RevisionRequestSource = 'واتساب' | 'بوابة العميل' | 'مكالمة' | 'إيميل';
+export type RevisionRequestStatus = 'pending' | 'in_progress' | 'done' | 'billed' | 'waived';
+
+export interface ClientRevisionRequest {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  date: string; // YYYY-MM-DD
+  title: string;
+  category: RevisionRequestCategory;
+  requestedVia: RevisionRequestSource;
+  status: RevisionRequestStatus;
+  extraFeeAmount?: number;
+  currency?: string;
+  linkedCalendarItemId?: string;
+  note?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ClientRevisionSummary {
+  clientId: string;
+  month: string;
+  monthlyLimit: number;
+  usedCount: number;
+  remainingCount: number;
+  extraCount: number;
+  isNearLimit: boolean;
+  isOverLimit: boolean;
+  extraRevisionFee: number;
+  billableExtraCount: number;
+  suggestedExtraFeeTotal: number;
+  currency: string;
+}
+
+// ==================== تقويم المحتوى وموافقة العميل ====================
+export type ContentCalendarItemType = 'post' | 'reel' | 'article' | 'story' | 'ad' | 'design';
+export type ContentCalendarStatus =
+  | 'draft'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'revision_requested'
+  | 'published';
+
+export interface ClientContentCalendarItem {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  publishDate: string; // YYYY-MM-DD
+  contentType: ContentCalendarItemType;
+  platform: string;
+  title: string;
+  captionOrBrief: string;
+  mediaUrl?: string;
+  status: ContentCalendarStatus;
+  clientNote?: string;
+  clientRespondedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PublicPortalContentItem {
+  id: string;
+  month: string;
+  publishDate: string;
+  contentType: ContentCalendarItemType;
+  platform: string;
+  title: string;
+  captionOrBrief: string;
+  mediaUrl?: string;
+  status: Exclude<ContentCalendarStatus, 'draft'>;
+  clientNote?: string;
+  clientRespondedAt?: string;
+}

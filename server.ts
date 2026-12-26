@@ -14,6 +14,7 @@ import { deduplicateTeamEmployeeCodes } from './src/utils/userIdentity.ts';
 import { createDefaultSeoExcelTemplate } from './src/utils/seoExcelUtils.ts';
 import { mergeChatMessages, mergeChatChannels } from './src/utils/chatSecurity.ts';
 import { mergeAttendanceLists } from './src/utils/attendanceSyncLogic.ts';
+import { sanitizeSafeExternalUrl } from './src/utils/swiftAdminOps.ts';
 
 async function startServer() {
   const app = express();
@@ -25,7 +26,7 @@ async function startServer() {
   app.use('/api', (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Pragma');
+    res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Pragma, X-Vault-Token');
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.set('Pragma', 'no-cache');
     res.set('Expires', '0');
@@ -507,6 +508,7 @@ async function startServer() {
         token,
         clientRenewals: data.clientRenewals || [],
         tasks: data.tasks || [],
+        contentCalendar: data.clientContentCalendar || [],
         brandConfig: data.brandConfig || null
       });
       if (!payload) {
@@ -516,6 +518,121 @@ async function startServer() {
     } catch (err) {
       console.error('Error in GET /api/public/client-portal/:token:', err);
       return res.status(500).json({ error: 'حدث خطأ أثناء تحميل بوابة متابعة العميل' });
+    }
+  });
+
+  // Public Client Portal one-click approval or revision request on a non-draft content calendar item
+  app.post('/api/public/client-portal/:token/content/:itemId/respond', (req, res) => {
+    try {
+      const token = String(req.params.token || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const decision = String(req.body?.decision || '').trim();
+      const rawNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : '';
+
+      if (!isValidPortalShareToken(token) || !itemId) {
+        return res.status(404).json({ error: 'الرابط غير صالح' });
+      }
+      if (decision !== 'approved' && decision !== 'revision_requested') {
+        return res.status(400).json({ error: 'قرار الموافقة غير صالح' });
+      }
+      if (decision === 'revision_requested' && !rawNote) {
+        return res.status(400).json({ error: 'يرجى كتابة ملاحظة التعديل المطلوبة' });
+      }
+
+      const current = readCurrentData();
+      const client = (current.clientRenewals || []).find(
+        (r: any) => r && r.portalShareToken === token && r.portalEnabled !== false
+      );
+      if (!client) {
+        return res.status(404).json({ error: 'بوابة العميل غير متاحة أو تم إيقافها' });
+      }
+
+      const calendar: any[] = Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [];
+      const idx = calendar.findIndex(
+        (item: any) => item && item.id === itemId && item.clientId === client.id && item.status !== 'draft'
+      );
+      if (idx === -1) {
+        return res.status(404).json({ error: 'لم يتم العثور على عنصر المحتوى المطلوب' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const updatedItem = {
+        ...calendar[idx],
+        status: decision,
+        clientNote: decision === 'revision_requested' ? rawNote : (rawNote || calendar[idx].clientNote || ''),
+        clientRespondedAt: nowIso,
+        updatedAt: nowIso
+      };
+      calendar[idx] = updatedItem;
+      current.clientContentCalendar = calendar;
+
+      // Auto-log revision request when client requests edits via portal
+      if (decision === 'revision_requested') {
+        const revList: any[] = Array.isArray(current.clientRevisionRequests) ? current.clientRevisionRequests : [];
+        const newRev = {
+          id: `rev-portal-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          clientId: client.id,
+          clientName: client.clientName || client.company || 'عميل',
+          month: String(updatedItem.month || updatedItem.publishDate || todayIso).slice(0, 7),
+          date: todayIso,
+          title: `تعديل من بوابة العميل: ${String(updatedItem.title || '').slice(0, 120)}`,
+          category: updatedItem.contentType === 'reel' ? 'فيديو' : updatedItem.contentType === 'design' ? 'تصميم' : 'محتوى',
+          requestedVia: 'بوابة العميل',
+          status: 'pending',
+          linkedCalendarItemId: updatedItem.id,
+          note: rawNote,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        current.clientRevisionRequests = [newRev, ...revList];
+      }
+
+      // Add notification for admin
+      const notifications: any[] = Array.isArray(current.notifications) ? current.notifications : [];
+      notifications.unshift({
+        id: `notif-portal-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        title: decision === 'approved' ? 'موافقة عميل على محتوى ✅' : 'طلب تعديل من العميل عبر البوابة ✏️',
+        message:
+          decision === 'approved'
+            ? `وافق العميل (${client.company || client.clientName}) على: ${updatedItem.title}`
+            : `طلب العميل (${client.company || client.clientName}) تعديلاً على: ${updatedItem.title} — ${rawNote.slice(0, 120)}`,
+        type: decision === 'approved' ? 'system' : 'mention',
+        read: false,
+        timestamp: nowIso,
+        recipientUserId: 'user-1'
+      });
+      current.notifications = notifications.slice(0, 150);
+
+      saveData(current);
+      broadcastLiveSync({
+        type: 'CONTENT_CALENDAR_PORTAL_RESPONSE',
+        clientId: client.id,
+        itemId: updatedItem.id,
+        status: updatedItem.status,
+        notifications: current.notifications,
+        updatedAt: current.updatedAt
+      });
+
+      return res.json({
+        ok: true,
+        item: {
+          id: updatedItem.id,
+          month: updatedItem.month,
+          publishDate: updatedItem.publishDate,
+          contentType: updatedItem.contentType,
+          platform: updatedItem.platform,
+          title: updatedItem.title,
+          captionOrBrief: updatedItem.captionOrBrief,
+          mediaUrl: sanitizeSafeExternalUrl(updatedItem.mediaUrl),
+          status: updatedItem.status,
+          clientNote: updatedItem.clientNote,
+          clientRespondedAt: updatedItem.clientRespondedAt
+        }
+      });
+    } catch (err) {
+      console.error('Error in POST /api/public/client-portal/:token/content/:itemId/respond:', err);
+      return res.status(500).json({ error: 'تعذر حفظ رد العميل حالياً' });
     }
   });
 
@@ -556,7 +673,15 @@ async function startServer() {
   app.get('/api/data', (_req, res) => {
     try {
       const data = readCurrentData();
-      const { financePinHash: _hiddenPinHash, adminAuditLogs: _hiddenAuditLogs, ...safeData } = data || {};
+      const {
+        financePinHash: _hiddenPinHash,
+        adminAuditLogs: _hiddenAuditLogs,
+        clientCredentialsVault: _hiddenCredentialsVault,
+        clientRevisionConfigs: _hiddenRevisionConfigs,
+        clientRevisionRequests: _hiddenRevisionRequests,
+        clientContentCalendar: _hiddenContentCalendar,
+        ...safeData
+      } = data || {};
       return res.json({ ...safeData, engine: 'node-express-sse', sseSupported: true });
     } catch (err: any) {
       console.error('Error in GET /api/data:', err);
@@ -2300,8 +2425,72 @@ async function startServer() {
     'task_date',
     'expense',
     'commission',
-    'pin'
+    'pin',
+    'credentials',
+    'revisions',
+    'content_calendar'
   ]);
+
+  // Short-lived in-memory Admin Vault Session Tokens (4h TTL, cleared on server restart or lock)
+  const vaultSessions = new Map<string, { actorId: string; expiresAt: number }>();
+  const VAULT_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
+
+  const issueVaultSessionToken = (actorId: string): string => {
+    const now = Date.now();
+    for (const [k, v] of vaultSessions.entries()) {
+      if (v.expiresAt <= now) vaultSessions.delete(k);
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    vaultSessions.set(token, { actorId, expiresAt: now + VAULT_SESSION_TTL_MS });
+    return token;
+  };
+
+  const hasValidVaultToken = (req: express.Request, actorId: string): boolean => {
+    const rawHeader = req.headers['x-vault-token'];
+    const token = typeof rawHeader === 'string' ? rawHeader.trim() : '';
+    if (!token) return false;
+    const session = vaultSessions.get(token);
+    if (!session) return false;
+    if (session.expiresAt <= Date.now()) {
+      vaultSessions.delete(token);
+      return false;
+    }
+    return session.actorId === actorId;
+  };
+
+  const getVaultCipherKey = (): Buffer | null => {
+    const raw = process.env.CREDENTIALS_VAULT_KEY || '';
+    if (!raw.trim()) return null;
+    return crypto.createHash('sha256').update(raw.trim(), 'utf8').digest();
+  };
+
+  const encryptVaultSecret = (plain: string): string => {
+    const key = getVaultCipherKey();
+    if (!key) return plain;
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+  };
+
+  const decryptVaultSecret = (stored: string): string => {
+    if (!stored || !stored.startsWith('enc:v1:')) return stored || '';
+    const key = getVaultCipherKey();
+    if (!key) return '';
+    try {
+      const parts = stored.split(':');
+      if (parts.length !== 5) return '';
+      const iv = Buffer.from(parts[2], 'hex');
+      const tag = Buffer.from(parts[3], 'hex');
+      const ct = Buffer.from(parts[4], 'hex');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+    } catch {
+      return '';
+    }
+  };
 
   const appendAdminAuditLog = (
     current: any,
@@ -2346,11 +2535,20 @@ async function startServer() {
       if (!valid) {
         return res.status(401).json({ ok: false, error: 'الرمز السري غير صحيح' });
       }
-      return res.json({ ok: true, usingDefaultPin });
+      const vaultToken = issueVaultSessionToken(String(actorId));
+      return res.json({ ok: true, usingDefaultPin, vaultToken });
     } catch (err) {
       console.error('Error verifying finance PIN:', err);
       return res.status(500).json({ error: 'Failed to verify PIN' });
     }
+  });
+
+  // Lock/revoke Admin Vault Session Token
+  app.post('/api/finance/pin/lock', (req, res) => {
+    const rawHeader = req.headers['x-vault-token'];
+    const token = typeof rawHeader === 'string' ? rawHeader.trim() : '';
+    if (token) vaultSessions.delete(token);
+    return res.json({ ok: true });
   });
 
   // Update Finance Vault PIN (strict Admin only, stored as scrypt hash)
@@ -2443,6 +2641,300 @@ async function startServer() {
     } catch (err) {
       console.error('Error saving audit log:', err);
       return res.status(500).json({ error: 'Failed to save audit log' });
+    }
+  });
+
+  // ==================== ADMIN-ONLY: CLIENT CREDENTIALS VAULT ====================
+  app.get('/api/admin/credentials', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      if (!hasValidVaultToken(req, actorId)) {
+        return res.status(401).json({ error: 'يرجى فتح الخزنة بالرقم السري أولاً', requiresPin: true });
+      }
+      const list: any[] = Array.isArray(current.clientCredentialsVault) ? current.clientCredentialsVault : [];
+      return res.json({
+        entries: list.map(item => ({
+          id: item.id,
+          clientId: item.clientId,
+          clientName: item.clientName,
+          category: item.category,
+          platform: item.platform,
+          loginUrl: sanitizeSafeExternalUrl(item.loginUrl),
+          usernameOrEmail: item.usernameOrEmail,
+          password: decryptVaultSecret(String(item.password || '')),
+          twoFactorNote: item.twoFactorNote || '',
+          notes: item.notes || '',
+          updatedAt: item.updatedAt,
+          updatedByName: item.updatedByName || ''
+        })),
+        encryptedAtRest: Boolean(getVaultCipherKey())
+      });
+    } catch (err) {
+      console.error('Error reading credentials vault:', err);
+      return res.status(500).json({ error: 'تعذر تحميل خزنة الحسابات' });
+    }
+  });
+
+  app.post('/api/admin/credentials', (req, res) => {
+    try {
+      const { actorId, actorName, action, entry, id } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      if (!hasValidVaultToken(req, actorId)) {
+        return res.status(401).json({ error: 'يرجى فتح الخزنة بالرقم السري أولاً', requiresPin: true });
+      }
+
+      const list: any[] = Array.isArray(current.clientCredentialsVault) ? current.clientCredentialsVault : [];
+      const actorMember = (current.team || []).find((m: any) => m && m.id === actorId);
+      const safeActorName = String(actorName || actorMember?.name || 'المدير العام').slice(0, 120);
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        const targetId = String(id || '').trim();
+        const removed = list.find(i => i && i.id === targetId);
+        current.clientCredentialsVault = list.filter(i => i && i.id !== targetId);
+        if (removed) {
+          appendAdminAuditLog(current, {
+            actorId,
+            actorName: safeActorName,
+            category: 'credentials',
+            action: 'حذف بيانات دخول عميل من الخزنة',
+            targetName: `${removed.clientName} - ${removed.platform}`
+          });
+        }
+        saveData(current);
+        return res.json({ ok: true });
+      }
+
+      if (!entry || typeof entry !== 'object' || !entry.clientId || !entry.platform || !entry.usernameOrEmail) {
+        return res.status(400).json({ error: 'بيانات الحساب الأساسية مطلوبة (العميل، المنصة، اسم المستخدم)' });
+      }
+
+      const safeId = String(entry.id || `cred-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`).slice(0, 80);
+      const existingIdx = list.findIndex(i => i && i.id === safeId);
+      const savedEntry = {
+        id: safeId,
+        clientId: String(entry.clientId).slice(0, 100),
+        clientName: String(entry.clientName || '-').slice(0, 140),
+        category: ['social', 'website', 'ads', 'tools', 'other'].includes(entry.category) ? entry.category : 'social',
+        platform: String(entry.platform).slice(0, 100),
+        loginUrl: sanitizeSafeExternalUrl(entry.loginUrl) || '',
+        usernameOrEmail: String(entry.usernameOrEmail).slice(0, 200),
+        password: encryptVaultSecret(String(entry.password || '')),
+        twoFactorNote: String(entry.twoFactorNote || '').slice(0, 300),
+        notes: String(entry.notes || '').slice(0, 600),
+        updatedAt: nowIso,
+        updatedByName: safeActorName
+      };
+
+      if (existingIdx >= 0) {
+        list[existingIdx] = savedEntry;
+      } else {
+        list.unshift(savedEntry);
+      }
+      current.clientCredentialsVault = list;
+
+      appendAdminAuditLog(current, {
+        actorId,
+        actorName: safeActorName,
+        category: 'credentials',
+        action: existingIdx >= 0 ? 'تحديث بيانات دخول عميل بالخزنة' : 'إضافة بيانات دخول عميل بالخزنة',
+        targetName: `${savedEntry.clientName} - ${savedEntry.platform}`,
+        summary: `فئة: ${savedEntry.category} (تم إخفاء كلمة المرور من السجل)`
+      });
+
+      saveData(current);
+      return res.json({
+        ok: true,
+        entry: {
+          ...savedEntry,
+          password: String(entry.password || '')
+        }
+      });
+    } catch (err) {
+      console.error('Error mutating credentials vault:', err);
+      return res.status(500).json({ error: 'تعذر حفظ بيانات الحساب' });
+    }
+  });
+
+  // ==================== ADMIN-ONLY: CLIENT REVISIONS TRACKER ====================
+  app.get('/api/admin/revisions', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      return res.json({
+        configs: Array.isArray(current.clientRevisionConfigs) ? current.clientRevisionConfigs : [],
+        requests: Array.isArray(current.clientRevisionRequests) ? current.clientRevisionRequests : []
+      });
+    } catch (err) {
+      console.error('Error reading revisions:', err);
+      return res.status(500).json({ error: 'تعذر تحميل عداد التعديلات' });
+    }
+  });
+
+  app.post('/api/admin/revisions', (req, res) => {
+    try {
+      const { actorId, action, config, request: revReq, id, status } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      const nowIso = new Date().toISOString();
+      const configs: any[] = Array.isArray(current.clientRevisionConfigs) ? current.clientRevisionConfigs : [];
+      const requests: any[] = Array.isArray(current.clientRevisionRequests) ? current.clientRevisionRequests : [];
+
+      if (action === 'save_config') {
+        if (!config || !config.clientId) return res.status(400).json({ error: 'clientId مطلوب' });
+        const cleanConfig = {
+          clientId: String(config.clientId).slice(0, 100),
+          clientName: String(config.clientName || '-').slice(0, 140),
+          monthlyLimit: Math.max(0, Math.min(200, Math.floor(Number(config.monthlyLimit ?? 3)))),
+          extraRevisionFee: Math.max(0, Number(config.extraRevisionFee ?? 0) || 0),
+          currency: String(config.currency || 'ج.م').slice(0, 12),
+          updatedAt: nowIso
+        };
+        const idx = configs.findIndex(c => c && c.clientId === cleanConfig.clientId);
+        if (idx >= 0) configs[idx] = cleanConfig;
+        else configs.push(cleanConfig);
+        current.clientRevisionConfigs = configs;
+        saveData(current);
+        return res.json({ ok: true, config: cleanConfig, configs, requests });
+      }
+
+      if (action === 'delete_request') {
+        current.clientRevisionRequests = requests.filter(r => r && r.id !== String(id || ''));
+        saveData(current);
+        return res.json({ ok: true, configs, requests: current.clientRevisionRequests });
+      }
+
+      if (action === 'update_status') {
+        const allowedStatuses = new Set(['pending', 'in_progress', 'done', 'billed', 'waived']);
+        if (!allowedStatuses.has(String(status))) {
+          return res.status(400).json({ error: 'حالة غير صالحة' });
+        }
+        const idx = requests.findIndex(r => r && r.id === String(id || ''));
+        if (idx === -1) return res.status(404).json({ error: 'الطلب غير موجود' });
+        requests[idx] = { ...requests[idx], status: String(status), updatedAt: nowIso };
+        current.clientRevisionRequests = requests;
+        saveData(current);
+        return res.json({ ok: true, configs, requests });
+      }
+
+      if (action === 'upsert_request') {
+        if (!revReq || !revReq.clientId || !revReq.title) {
+          return res.status(400).json({ error: 'العميل وعنوان التعديل مطلوبان' });
+        }
+        const safeId = String(revReq.id || `rev-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80);
+        const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(revReq.date || '')) ? String(revReq.date) : nowIso.slice(0, 10);
+        const cleanReq = {
+          id: safeId,
+          clientId: String(revReq.clientId).slice(0, 100),
+          clientName: String(revReq.clientName || '-').slice(0, 140),
+          month: String(revReq.month || dateStr).slice(0, 7),
+          date: dateStr,
+          title: String(revReq.title).slice(0, 200),
+          category: ['تصميم', 'محتوى', 'فيديو', 'موقع', 'إعلان', 'أخرى'].includes(revReq.category) ? revReq.category : 'تصميم',
+          requestedVia: ['واتساب', 'بوابة العميل', 'مكالمة', 'إيميل'].includes(revReq.requestedVia) ? revReq.requestedVia : 'واتساب',
+          status: ['pending', 'in_progress', 'done', 'billed', 'waived'].includes(revReq.status) ? revReq.status : 'pending',
+          extraFeeAmount: revReq.extraFeeAmount !== undefined ? Math.max(0, Number(revReq.extraFeeAmount) || 0) : undefined,
+          currency: String(revReq.currency || 'ج.م').slice(0, 12),
+          note: String(revReq.note || '').slice(0, 800),
+          createdAt: revReq.createdAt || nowIso,
+          updatedAt: nowIso
+        };
+        const idx = requests.findIndex(r => r && r.id === safeId);
+        if (idx >= 0) requests[idx] = cleanReq;
+        else requests.unshift(cleanReq);
+        current.clientRevisionRequests = requests;
+        saveData(current);
+        return res.json({ ok: true, request: cleanReq, configs, requests });
+      }
+
+      return res.status(400).json({ error: 'إجراء غير معروف' });
+    } catch (err) {
+      console.error('Error mutating revisions:', err);
+      return res.status(500).json({ error: 'تعذر تحديث عداد التعديلات' });
+    }
+  });
+
+  // ==================== ADMIN-ONLY: CONTENT CALENDAR MANAGEMENT ====================
+  app.get('/api/admin/content-calendar', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      return res.json({
+        items: Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : []
+      });
+    } catch (err) {
+      console.error('Error reading content calendar:', err);
+      return res.status(500).json({ error: 'تعذر تحميل تقويم المحتوى' });
+    }
+  });
+
+  app.post('/api/admin/content-calendar', (req, res) => {
+    try {
+      const { actorId, action, item, id } = req.body || {};
+      const current = readCurrentData();
+      if (!isExplicitStrictAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+      }
+      const list: any[] = Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [];
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        current.clientContentCalendar = list.filter(i => i && i.id !== String(id || ''));
+        saveData(current);
+        return res.json({ ok: true, items: current.clientContentCalendar });
+      }
+
+      if (!item || !item.clientId || !item.title) {
+        return res.status(400).json({ error: 'العميل وعنوان المحتوى مطلوبان' });
+      }
+
+      const safeId = String(item.id || `cal-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80);
+      const publishDate = /^\d{4}-\d{2}-\d{2}$/.test(String(item.publishDate || '')) ? String(item.publishDate) : nowIso.slice(0, 10);
+      const cleanItem = {
+        id: safeId,
+        clientId: String(item.clientId).slice(0, 100),
+        clientName: String(item.clientName || '-').slice(0, 140),
+        month: String(item.month || publishDate).slice(0, 7),
+        publishDate,
+        contentType: ['post', 'reel', 'article', 'story', 'ad', 'design'].includes(item.contentType) ? item.contentType : 'post',
+        platform: String(item.platform || 'Instagram').slice(0, 60),
+        title: String(item.title).slice(0, 200),
+        captionOrBrief: String(item.captionOrBrief || '').slice(0, 3000),
+        mediaUrl: sanitizeSafeExternalUrl(item.mediaUrl) || '',
+        status: ['draft', 'awaiting_approval', 'approved', 'revision_requested', 'published'].includes(item.status) ? item.status : 'awaiting_approval',
+        clientNote: item.clientNote !== undefined ? String(item.clientNote).slice(0, 1000) : undefined,
+        clientRespondedAt: item.clientRespondedAt,
+        createdAt: item.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+
+      const idx = list.findIndex(i => i && i.id === safeId);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...cleanItem };
+      } else {
+        list.unshift(cleanItem);
+      }
+      current.clientContentCalendar = list;
+      saveData(current);
+      return res.json({ ok: true, item: cleanItem, items: list });
+    } catch (err) {
+      console.error('Error mutating content calendar:', err);
+      return res.status(500).json({ error: 'تعذر حفظ عنصر تقويم المحتوى' });
     }
   });
 
@@ -2747,6 +3239,10 @@ async function startServer() {
         deletedChatChannelIds: Array.from(delChatChSet),
         financePinHash: currentData.financePinHash,
         adminAuditLogs: Array.isArray(currentData.adminAuditLogs) ? currentData.adminAuditLogs : [],
+        clientCredentialsVault: Array.isArray(currentData.clientCredentialsVault) ? currentData.clientCredentialsVault : [],
+        clientRevisionConfigs: Array.isArray(currentData.clientRevisionConfigs) ? currentData.clientRevisionConfigs : [],
+        clientRevisionRequests: Array.isArray(currentData.clientRevisionRequests) ? currentData.clientRevisionRequests : [],
+        clientContentCalendar: Array.isArray(currentData.clientContentCalendar) ? currentData.clientContentCalendar : [],
         tasksUpdatedAt: nowVersion,
         attendanceUpdatedAt: nowVersion
       };
