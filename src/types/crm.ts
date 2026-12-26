@@ -550,6 +550,16 @@ export interface ClientRenewal {
   portalEnabled?: boolean; // تفعيل أو إيقاف رابط بوابة متابعة العميل
   packageType?: string; // نوع الباقة المختارة لتوليد التاسكات الشهرية
   salesOwnerId?: string; // مسؤول المبيعات الذي أغلق الصفقة لحساب العمولة
+  // أرشفة الدومين والاستضافة (تنبيه قبل الانتهاء بـ 15 يوم)
+  domainName?: string;
+  domainExpiryDate?: string; // YYYY-MM-DD
+  hostingProvider?: string;
+  hostingExpiryDate?: string; // YYYY-MM-DD
+  contractPdfUrl?: string;
+  contractPdfName?: string;
+  // علامات إدارية غير مالية (لا تُظهر أي مبالغ لباقي الفريق)
+  serviceHoldWarning?: boolean;
+  freezeNewTasks?: boolean;
 }
 
 // تسجيلات ميتنج العملاء المهمين (VIP Google Meet Recordings)
@@ -836,6 +846,16 @@ export interface ClientFinancialContract {
   salesOwnerId?: string; // مسؤول المبيعات لحساب العمولة على المحصّل الفعلي
   salesOwnerName?: string;
   commissionRatePercent?: number; // نسبة عمولة السيلز % (تحسب على المدفوع فعلياً فقط)
+  // إيقاف تلقائي أو تحذير عند تأخر السداد
+  freezeNewTasks?: boolean;
+  overdueFreezeThresholdDays?: number;
+  // أرشفة العقد والدومين والسيرفر
+  domainName?: string;
+  domainExpiryDate?: string;
+  hostingProvider?: string;
+  hostingExpiryDate?: string;
+  contractPdfUrl?: string;
+  contractPdfName?: string;
   payments: ClientPaymentEntry[];
   createdAt: string;
   updatedAt?: string;

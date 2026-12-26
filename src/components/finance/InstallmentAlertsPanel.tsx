@@ -1,29 +1,40 @@
 import React, { useMemo, useState } from 'react';
-import { BellRing, AlertTriangle, Clock, MessageCircle, FolderOpen, CheckCircle2 } from 'lucide-react';
-import { ClientFinancialContract } from '../../types/crm';
+import { BellRing, AlertTriangle, Clock, MessageCircle, FolderOpen, CheckCircle2, Globe, Server, ShieldAlert } from 'lucide-react';
+import { ClientFinancialContract, ClientRenewal } from '../../types/crm';
 import {
   buildInstallmentWhatsAppUrl,
   getInstallmentAlerts
 } from '../../utils/swiftFinanceExtras';
+import { getDomainHostingAlerts, getTodayIsoDate } from '../../utils/swiftSmartFeatures';
 
 interface InstallmentAlertsPanelProps {
   contracts: ClientFinancialContract[];
+  clientRenewals?: ClientRenewal[];
   brandName: string;
   currency: string;
   onOpenClientFile: (contract: ClientFinancialContract) => void;
+  onOpenClientRenewal?: (renewal: ClientRenewal) => void;
 }
 
 export const InstallmentAlertsPanel: React.FC<InstallmentAlertsPanelProps> = ({
   contracts,
+  clientRenewals = [],
   brandName,
   currency,
-  onOpenClientFile
+  onOpenClientFile,
+  onOpenClientRenewal
 }) => {
   const [daysAhead, setDaysAhead] = useState<number>(3);
+  const todayIso = getTodayIsoDate();
 
   const alertsData = useMemo(
-    () => getInstallmentAlerts(contracts, new Date().toISOString().split('T')[0], daysAhead),
-    [contracts, daysAhead]
+    () => getInstallmentAlerts(contracts, todayIso, daysAhead),
+    [contracts, daysAhead, todayIso]
+  );
+
+  const infraAlerts = useMemo(
+    () => getDomainHostingAlerts(clientRenewals, todayIso, 15),
+    [clientRenewals, todayIso]
   );
 
   return (
@@ -109,6 +120,12 @@ export const InstallmentAlertsPanel: React.FC<InstallmentAlertsPanelProps> = ({
                         ? 'مستحق اليوم'
                         : `بعد ${item.daysDiff} يوم`}
                     </span>
+                    {isOverdue && Math.abs(item.daysDiff) >= 10 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-slate-900 text-amber-300">
+                        <ShieldAlert className="w-3 h-3" />
+                        تأخير ≥10 أيام — راجع تجميد المهام
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-600 font-semibold">
                     {item.label} • تاريخ الاستحقاق:{' '}
@@ -143,6 +160,82 @@ export const InstallmentAlertsPanel: React.FC<InstallmentAlertsPanelProps> = ({
               </div>
             );
           })
+        )}
+      </div>
+
+      {/* 15-Day Domain & Hosting Expiry Alerts */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+          <div className="flex items-center gap-2">
+            <Globe className="w-4 h-4 text-indigo-600" />
+            <h3 className="text-xs font-black text-slate-900">
+              تنبيهات تجديد الدومينات والاستضافات (خلال 15 يوم)
+            </h3>
+          </div>
+          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+            infraAlerts.length > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'
+          }`}>
+            {infraAlerts.length > 0 ? `${infraAlerts.length} تنبيه` : 'الكل مستقر'}
+          </span>
+        </div>
+
+        {infraAlerts.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 font-semibold">
+            لا توجد دومينات أو استضافات قريبة من الانتهاء خلال الـ 15 يوماً القادمة.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {infraAlerts.map(alert => {
+              const targetRenewal = clientRenewals.find(r => r.id === alert.renewalId);
+              const isExpired = alert.severity === 'expired';
+              const isDomain = alert.assetType === 'domain';
+              return (
+                <div
+                  key={alert.id}
+                  className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    isExpired ? 'bg-rose-50/40' : 'bg-amber-50/25'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      isExpired ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'
+                    }`}>
+                      {isDomain ? <Globe className="w-4 h-4" /> : <Server className="w-4 h-4" />}
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-black text-slate-900">
+                        <span>{alert.clientName}</span>
+                        <span className="text-[10px] font-bold text-slate-500">
+                          ({isDomain ? 'دومين' : 'استضافة'}: {alert.assetName})
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                          isExpired ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                        }`}>
+                          {isExpired
+                            ? `منتهي منذ ${Math.abs(alert.daysRemaining)} يوم`
+                            : alert.daysRemaining === 0
+                            ? 'ينتهي اليوم'
+                            : `متبقي ${alert.daysRemaining} يوم`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
+                        تاريخ الانتهاء: <span className="font-mono font-bold text-slate-800">{alert.expiryDate}</span>
+                      </div>
+                    </div>
+                  </div>
+                  {targetRenewal && onOpenClientRenewal && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenClientRenewal(targetRenewal)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black cursor-pointer shrink-0"
+                    >
+                      مراجعة ملف العميل
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>

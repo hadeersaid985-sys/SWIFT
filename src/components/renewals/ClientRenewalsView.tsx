@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { apiUrl } from '../../utils/apiConfig';
 import { ClientFinancialFileModal } from '../finance/ClientFinancialFileModal';
+import { DomainHostingTrackerCard } from '../clients/DomainHostingTrackerCard';
+import { getDomainHostingAlerts, getTodayIsoDate } from '../../utils/swiftSmartFeatures';
 import { Wallet, Lock } from 'lucide-react';
 import {
   Bell,
@@ -3502,6 +3504,32 @@ export const ClientRenewalsView: React.FC = () => {
                         {currentDossierClient.onboardingStage}
                       </span>
                     )}
+                    {(currentDossierClient.freezeNewTasks || currentDossierClient.serviceHoldWarning) && (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                          currentDossierClient.freezeNewTasks
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>
+                          {currentDossierClient.freezeNewTasks
+                            ? 'معلّق مؤقتاً — راجع الإدارة'
+                            : 'تنبيه إداري'}
+                        </span>
+                      </span>
+                    )}
+                    {(() => {
+                      const infraAlerts = getDomainHostingAlerts([currentDossierClient], getTodayIsoDate(), 15);
+                      if (infraAlerts.length === 0) return null;
+                      return (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                          <Globe className="w-3 h-3" />
+                          <span>تنبيه تجديد ({infraAlerts.length})</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-xs font-bold text-slate-500 flex items-center gap-2 mt-0.5 flex-wrap">
                     <span className="flex items-center gap-1">
@@ -3679,6 +3707,18 @@ export const ClientRenewalsView: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {/* أرشفة العقد PDF وتتبع الدومين والاستضافة (تنبيه قبل 15 يوم) */}
+                <DomainHostingTrackerCard
+                  domainName={currentDossierClient.domainName}
+                  domainExpiryDate={currentDossierClient.domainExpiryDate}
+                  hostingProvider={currentDossierClient.hostingProvider}
+                  hostingExpiryDate={currentDossierClient.hostingExpiryDate}
+                  contractPdfUrl={currentDossierClient.contractPdfUrl}
+                  contractPdfName={currentDossierClient.contractPdfName}
+                  canEdit={Boolean(isManager)}
+                  onSave={updates => updateClientRenewal(currentDossierClient.id, updates)}
+                />
 
                 {/* Inline Add Document Form */}
                 {showAddFileModal && isManager && (
@@ -5903,6 +5943,7 @@ export const ClientRenewalsView: React.FC = () => {
           onUpdateInstallment={updateClientInstallment}
           onAddExpense={addCompanyExpense}
           onDeleteExpense={deleteCompanyExpense}
+          onSyncClientHoldFlags={(clientId, flags) => updateClientRenewal(clientId, flags)}
         />
       )}
 

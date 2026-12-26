@@ -49,7 +49,10 @@ import {
   BellRing,
   History,
   FolderOpen,
-  Percent
+  Percent,
+  Activity,
+  Target,
+  Award
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { apiUrl } from '../../utils/apiConfig';
@@ -87,10 +90,21 @@ import { ClientFinancialFileModal } from './ClientFinancialFileModal';
 import { ClientProfitabilityPanel } from './ClientProfitabilityPanel';
 import { InstallmentAlertsPanel } from './InstallmentAlertsPanel';
 import { AdminAuditLogPanel } from './AdminAuditLogPanel';
+import { CashFlowForecastPanel } from './CashFlowForecastPanel';
+import { TeamEfficiencyPanel } from './TeamEfficiencyPanel';
+import { KpiBonusPanel } from './KpiBonusPanel';
+import { PaymentReceiptModal } from './PaymentReceiptModal';
 import {
   getInstallmentAlerts,
   computeAttendancePayrollAdjustment
 } from '../../utils/swiftFinanceExtras';
+import {
+  buildPaymentReceiptData,
+  getDomainHostingAlerts,
+  getTodayIsoDate,
+  type KpiBonusTargetConfig,
+  type PaymentReceiptData
+} from '../../utils/swiftSmartFeatures';
 import confetti from 'canvas-confetti';
 
 // Initial Accounts: الخزائن والبنوك
@@ -283,6 +297,7 @@ export const FinancialSystemView: React.FC = () => {
     updateClientFinancialContract,
     deleteClientFinancialContract,
     clientRenewals,
+    updateClientRenewal,
     tasks,
     deals,
     attendanceRecords,
@@ -293,10 +308,13 @@ export const FinancialSystemView: React.FC = () => {
 
   const currency = brandConfig?.systemCurrency || 'ج.م';
 
-  // Main Section Tabs (with dedicated Swift Profit & Loss, Alerts, Profitability, Audit Log tabs)
+  // Main Section Tabs (with dedicated Swift Profit & Loss, Cash Flow, Efficiency, KPI Bonus, Alerts, Profitability, Audit Log tabs)
   type MainTab =
     | 'overview'
     | 'profit_loss'
+    | 'cashflow'
+    | 'efficiency'
+    | 'kpi_bonus'
     | 'alerts'
     | 'profitability'
     | 'clients'
@@ -345,7 +363,27 @@ export const FinancialSystemView: React.FC = () => {
     localStorage.setItem('swiftmynd_recurring_obligations', JSON.stringify(recurringObligations));
   }, [recurringObligations]);
 
-  // Hydrate recurringObligations & accounts from server on mount (Admin only)
+  // Persistent KPI Bonus Targets State (Admin only)
+  const [kpiBonusTargets, setKpiBonusTargets] = useState<KpiBonusTargetConfig[]>(() => {
+    try {
+      const saved = localStorage.getItem('swiftmynd_kpi_bonus_targets_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('swiftmynd_kpi_bonus_targets_v1', JSON.stringify(kpiBonusTargets));
+    } catch {}
+  }, [kpiBonusTargets]);
+
+  const [activeReceipt, setActiveReceipt] = useState<PaymentReceiptData | null>(null);
+
+  // Hydrate recurringObligations, accounts & kpiBonusTargets from server on mount (Admin only)
   useEffect(() => {
     if (!isStrictAdminUser(currentUser)) return;
     let active = true;
@@ -359,6 +397,9 @@ export const FinancialSystemView: React.FC = () => {
         if (Array.isArray(data.financialAccounts) && data.financialAccounts.length > 0) {
           setAccounts(data.financialAccounts);
         }
+        if (Array.isArray(data.kpiBonusTargets)) {
+          setKpiBonusTargets(data.kpiBonusTargets);
+        }
       })
       .catch(() => {});
     return () => {
@@ -366,7 +407,11 @@ export const FinancialSystemView: React.FC = () => {
     };
   }, [currentUser?.id]);
 
-  const syncRecurringAndAccounts = (nextRecurring?: RecurringObligation[], nextAccounts?: FinancialAccount[]) => {
+  const syncRecurringAndAccounts = (
+    nextRecurring?: RecurringObligation[],
+    nextAccounts?: FinancialAccount[],
+    nextKpiTargets?: KpiBonusTargetConfig[]
+  ) => {
     if (!isStrictAdminUser(currentUser)) return;
     try {
       fetch(apiUrl('/api/finance/sync'), {
@@ -375,6 +420,7 @@ export const FinancialSystemView: React.FC = () => {
         body: JSON.stringify({
           ...(nextRecurring ? { recurringObligations: nextRecurring } : {}),
           ...(nextAccounts ? { financialAccounts: nextAccounts } : {}),
+          ...(nextKpiTargets ? { kpiBonusTargets: nextKpiTargets } : {}),
           actorId: currentUser?.id
         })
       }).catch(() => {});
@@ -731,7 +777,7 @@ export const FinancialSystemView: React.FC = () => {
     e.preventDefault();
     if (!selectedClientForPayment || clientPaymentForm.amount <= 0) return;
 
-    recordClientPayment(selectedClientForPayment.id, {
+    const paymentPayload: Omit<ClientPaymentEntry, 'id' | 'createdAt'> = {
       clientContractId: selectedClientForPayment.id,
       clientName: selectedClientForPayment.clientName,
       amount: Number(clientPaymentForm.amount),
@@ -741,7 +787,19 @@ export const FinancialSystemView: React.FC = () => {
       referenceNumber: clientPaymentForm.referenceNumber,
       note: clientPaymentForm.note,
       receivedBy: currentUser?.name || 'المدير'
-    });
+    };
+    recordClientPayment(selectedClientForPayment.id, paymentPayload);
+
+    const syntheticPayment: ClientPaymentEntry = {
+      ...paymentPayload,
+      id: `pay-${Date.now()}`,
+      createdAt: new Date().toISOString()
+    };
+    const updatedContract: ClientFinancialContract = {
+      ...selectedClientForPayment,
+      payments: [...(selectedClientForPayment.payments || []), syntheticPayment]
+    };
+    setActiveReceipt(buildPaymentReceiptData(updatedContract, syntheticPayment));
 
     const nextAccounts = accounts.map(acc => {
       if (acc.id === clientPaymentForm.accountId) {
@@ -942,10 +1000,13 @@ export const FinancialSystemView: React.FC = () => {
     }, 200);
   };
 
-  const installmentAlertsCount = useMemo(
-    () => (isStrictAdminUser(currentUser) ? getInstallmentAlerts(clientFinancialContracts || []).all.length : 0),
-    [currentUser, clientFinancialContracts]
-  );
+  const installmentAlertsCount = useMemo(() => {
+    if (!isStrictAdminUser(currentUser)) return 0;
+    const today = getTodayIsoDate();
+    const instCount = getInstallmentAlerts(clientFinancialContracts || [], today).all.length;
+    const infraCount = getDomainHostingAlerts(clientRenewals || [], today, 15).length;
+    return instCount + infraCount;
+  }, [currentUser, clientFinancialContracts, clientRenewals]);
 
   // STRICT ADMIN GUARD: Never render financial/payroll/profit-loss data for non-admins
   if (!isStrictAdminUser(currentUser)) {
@@ -1071,6 +1132,42 @@ export const FinancialSystemView: React.FC = () => {
         >
           <Scale className="w-4 h-4" />
           <span>مكسب وخسارة سويفت 🔒</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('cashflow')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'cashflow'
+              ? 'bg-teal-600 text-white shadow-xs'
+              : 'text-teal-700 bg-teal-50 hover:bg-teal-100'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4" />
+          <span>توقعات السيولة (3 شهور)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('efficiency')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'efficiency'
+              ? 'bg-violet-600 text-white shadow-xs'
+              : 'text-violet-700 bg-violet-50 hover:bg-violet-100'
+          }`}
+        >
+          <Activity className="w-4 h-4" />
+          <span>كفاءة الفريق</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('kpi_bonus')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === 'kpi_bonus'
+              ? 'bg-amber-500 text-white shadow-xs'
+              : 'text-amber-800 bg-amber-50 hover:bg-amber-100'
+          }`}
+        >
+          <Target className="w-4 h-4" />
+          <span>بونص التارجت KPI</span>
         </button>
 
         <button
@@ -1201,10 +1298,58 @@ export const FinancialSystemView: React.FC = () => {
         />
       )}
 
-      {/* TAB: INSTALLMENT DUE ALERTS */}
+      {/* TAB: CASH FLOW FORECAST (3 MONTHS) */}
+      {activeTab === 'cashflow' && (
+        <CashFlowForecastPanel
+          contracts={clientFinancialContracts}
+          clientRenewals={clientRenewals}
+          team={team}
+          recurringObligations={recurringObligations}
+          monthlyPayrolls={monthlyPayrolls}
+          companyExpenses={companyExpenses}
+          openingBalance={accounts.reduce((s, a) => s + Number(a.currentBalance || 0), 0)}
+          currency={currency}
+        />
+      )}
+
+      {/* TAB: TEAM EFFICIENCY (HOURS VS SALARY) */}
+      {activeTab === 'efficiency' && (
+        <TeamEfficiencyPanel
+          team={team}
+          tasks={tasks}
+          contracts={clientFinancialContracts}
+          clientRenewals={clientRenewals}
+          currency={currency}
+        />
+      )}
+
+      {/* TAB: KPI TARGET BONUS -> PAYROLL */}
+      {activeTab === 'kpi_bonus' && (
+        <KpiBonusPanel
+          monthKey={selectedMonth}
+          team={team}
+          contracts={clientFinancialContracts}
+          tasks={tasks}
+          monthlyPayrolls={monthlyPayrolls}
+          targets={kpiBonusTargets}
+          currency={currency}
+          onChangeTargets={next => {
+            setKpiBonusTargets(next);
+            syncRecurringAndAccounts(undefined, undefined, next);
+          }}
+          onApplyPayrollBonus={payroll => {
+            saveMonthlyPayroll(payroll);
+            setPayrollSyncNotice(`تم ترحيل بونص التارجت للموظف بنجاح إلى مسير رواتب ${formatMonthArabic(selectedMonth)} ✅`);
+            setTimeout(() => setPayrollSyncNotice(''), 6000);
+          }}
+        />
+      )}
+
+      {/* TAB: INSTALLMENT DUE ALERTS & DOMAIN/HOSTING RENEWALS */}
       {activeTab === 'alerts' && (
         <InstallmentAlertsPanel
           contracts={clientFinancialContracts}
+          clientRenewals={clientRenewals}
           brandName={brandConfig?.brandName || 'سويفت مايند'}
           currency={currency}
           onOpenClientFile={c => setSelectedContractForFile(c)}
@@ -1913,6 +2058,15 @@ export const FinancialSystemView: React.FC = () => {
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>سحب الحضور والغياب تلقائياً</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('kpi_bonus')}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs"
+                title="الانتقال لتحديد تارجت KPI وترحيل البونص التلقائي للمرتبات"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>بونص التارجت KPI</span>
               </button>
             </div>
           </div>
@@ -3633,6 +3787,7 @@ export const FinancialSystemView: React.FC = () => {
       {selectedContractForFile && (
         <ClientFinancialFileModal
           contract={selectedContractForFile}
+          renewal={clientRenewals.find(r => r.id === selectedContractForFile.clientId) || null}
           allContracts={clientFinancialContracts}
           team={team}
           tasks={tasks}
@@ -3649,8 +3804,20 @@ export const FinancialSystemView: React.FC = () => {
           onUpdateInstallment={updateClientInstallment}
           onAddExpense={addCompanyExpense}
           onDeleteExpense={deleteCompanyExpense}
+          onSyncClientHoldFlags={(clientId, flags) => {
+            const exists = clientRenewals.some(r => r.id === clientId);
+            if (exists) {
+              updateClientRenewal(clientId, flags);
+            }
+          }}
         />
       )}
+
+      <PaymentReceiptModal
+        receipt={activeReceipt}
+        brandName={brandConfig?.brandName || 'سويفت مايند'}
+        onClose={() => setActiveReceipt(null)}
+      />
     </div>
     </FinancePinGate>
   );

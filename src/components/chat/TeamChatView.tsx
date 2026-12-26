@@ -25,7 +25,8 @@ import {
   Download,
   Upload,
   Bookmark,
-  Edit3
+  Edit3,
+  CalendarClock
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useCRM } from '../../context/CRMContext';
@@ -57,6 +58,12 @@ import {
   ImageLightboxModal
 } from './TeamChatModals';
 import { VoiceNoteRecorder, VoiceNotePlayer } from './VoiceNoteComponents';
+import {
+  DailyDigestControlsModal,
+  loadAutoDigestSettings,
+  AUTO_DIGEST_SENT_LOG_KEY
+} from './DailyDigestControlsModal';
+import { buildDailyChatDigestMessage, getTodayIsoDate } from '../../utils/swiftSmartFeatures';
 
 const QUICK_EMOJIS = ['👍', '❤️', '🔥', '👏', '🎉', '🚀', '🙌', '💡', '✅', '😂', '💯', '🌸'];
 
@@ -139,7 +146,16 @@ export const TeamChatView: React.FC = () => {
     activeTargetStatus
   } = useChat();
 
-  const { currentUser, team, isManager, impersonateUser } = useCRM();
+  const {
+    currentUser,
+    team,
+    isManager,
+    impersonateUser,
+    tasks,
+    attendanceRecords,
+    seoDailyEntries,
+    seoTeamMemberIds
+  } = useCRM();
 
   // Local UI state
   const [inputText, setInputText] = useState('');
@@ -163,6 +179,7 @@ export const TeamChatView: React.FC = () => {
   const [lightboxAttachment, setLightboxAttachment] = useState<{ url: string; name: string; size?: string } | null>(null);
   const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showDigestModal, setShowDigestModal] = useState(false);
 
   const [isMobileListVisible, setIsMobileListVisible] = useState(true);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
@@ -190,6 +207,52 @@ export const TeamChatView: React.FC = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages.length, activeChatId, adminSupervisorMode, selectedAuditPairKey]);
+
+  // Automated morning/evening team chat digest (runs once per slot when enabled by manager)
+  useEffect(() => {
+    if (!isManager || !currentUser?.id) return;
+    const settings = loadAutoDigestSettings();
+    if (!settings.enabled) return;
+
+    const hour = new Date().getHours();
+    const slot: 'morning' | 'evening' | null =
+      hour >= 9 && hour < 15 && settings.morningEnabled
+        ? 'morning'
+        : hour >= 17 && settings.eveningEnabled
+        ? 'evening'
+        : null;
+    if (!slot) return;
+
+    const todayKey = `${getTodayIsoDate()}-${slot}`;
+    let sentLog: Record<string, boolean> = {};
+    try {
+      sentLog = JSON.parse(localStorage.getItem(AUTO_DIGEST_SENT_LOG_KEY) || '{}') || {};
+    } catch {}
+    if (sentLog[todayKey]) return;
+
+    const digest = buildDailyChatDigestMessage({
+      slot,
+      todayStr: getTodayIsoDate(),
+      tasks,
+      team,
+      attendanceRecords,
+      seoDailyEntries,
+      seoTeamMemberIds,
+      includePrivateTasks: settings.sendToSelfOnly
+    });
+
+    sentLog[todayKey] = true;
+    try {
+      localStorage.setItem(AUTO_DIGEST_SENT_LOG_KEY, JSON.stringify(sentLog));
+    } catch {}
+
+    sendMessage({
+      text: digest.formattedMessage,
+      ...(settings.sendToSelfOnly
+        ? { recipientId: currentUser.id, isSelfChat: true }
+        : { channelId: settings.targetChannelId || 'general' })
+    }).catch(() => {});
+  }, [isManager, currentUser?.id]);
 
   const handleSelectChat = (id: string, type: 'channel' | 'dm') => {
     setAdminSupervisorMode(false);
@@ -647,6 +710,18 @@ export const TeamChatView: React.FC = () => {
             >
               <Eye className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">{adminSupervisorMode ? 'وضع الرقابة نشط' : 'رقابة التيم'}</span>
+            </button>
+          )}
+
+          {isManager && (
+            <button
+              type="button"
+              onClick={() => setShowDigestModal(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold flex items-center gap-1 transition-colors cursor-pointer"
+              title="ملخص صباحي ومسائي تلقائي للمهام المتأخرة والحضور والتقارير"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">ملخص يومي</span>
             </button>
           )}
 
@@ -2046,6 +2121,20 @@ export const TeamChatView: React.FC = () => {
           </div>
         </div>
       )}
+      <DailyDigestControlsModal
+        isOpen={showDigestModal}
+        onClose={() => setShowDigestModal(false)}
+        tasks={tasks}
+        team={team}
+        attendanceRecords={attendanceRecords}
+        seoDailyEntries={seoDailyEntries}
+        seoTeamMemberIds={seoTeamMemberIds}
+        channels={visibleChannels}
+        currentUserId={currentUser.id}
+        onSendDigest={async payload => {
+          await sendMessage(payload);
+        }}
+      />
     </div>
   );
 };

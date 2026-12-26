@@ -27,6 +27,7 @@ import {
 } from '../../utils/swiftFinanceLogic';
 import { exportSwiftProfitLossToExcel } from '../../utils/excelExport';
 import { calculateCashSalesCommissionsForMonth } from '../../utils/swiftFinanceExtras';
+import { MonthOverMonthComparisonCard } from './MonthOverMonthComparisonCard';
 
 interface SwiftProfitLossPanelProps {
   team: TeamMember[];
@@ -291,6 +292,17 @@ export const SwiftProfitLossPanel: React.FC<SwiftProfitLossPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Month-over-Month Comparison & Expense Spike Alert */}
+      <MonthOverMonthComparisonCard
+        monthKey={selectedMonth}
+        team={team}
+        clientFinancialContracts={clientFinancialContracts}
+        companyExpenses={companyExpenses}
+        monthlyPayrolls={monthlyPayrolls}
+        recurringObligations={recurringObligations}
+        currency={currency}
+      />
 
       {/* Visual Bar Comparison Chart */}
       {rows.length > 0 && (

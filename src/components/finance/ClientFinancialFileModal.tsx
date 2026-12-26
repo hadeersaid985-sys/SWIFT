@@ -14,7 +14,10 @@ import {
   MessageCircle,
   Lock,
   FilePlus2,
-  Users
+  Users,
+  ShieldAlert,
+  Globe,
+  PauseCircle
 } from 'lucide-react';
 import {
   ClientFinancialContract,
@@ -30,6 +33,14 @@ import {
   expenseMatchesClientContract,
   buildInstallmentWhatsAppUrl
 } from '../../utils/swiftFinanceExtras';
+import {
+  buildPaymentReceiptData,
+  getOverdueClientServiceFlags,
+  getTodayIsoDate,
+  type PaymentReceiptData
+} from '../../utils/swiftSmartFeatures';
+import { PaymentReceiptModal } from './PaymentReceiptModal';
+import { DomainHostingTrackerCard } from '../clients/DomainHostingTrackerCard';
 
 interface ClientFinancialFileModalProps {
   contract?: ClientFinancialContract | null;
@@ -66,6 +77,19 @@ interface ClientFinancialFileModalProps {
   ) => void;
   onAddExpense: (expense: Omit<CompanyExpense, 'id'>) => void;
   onDeleteExpense: (id: string) => void;
+  onSyncClientHoldFlags?: (
+    clientId: string,
+    flags: {
+      serviceHoldWarning?: boolean;
+      freezeNewTasks?: boolean;
+      domainName?: string;
+      domainExpiryDate?: string;
+      hostingProvider?: string;
+      hostingExpiryDate?: string;
+      contractPdfUrl?: string;
+      contractPdfName?: string;
+    }
+  ) => void;
 }
 
 const PAYMENT_METHODS: ClientPaymentEntry['paymentMethod'][] = [
@@ -95,7 +119,8 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
   onRecordInstallmentPayment,
   onUpdateInstallment,
   onAddExpense,
-  onDeleteExpense
+  onDeleteExpense,
+  onSyncClientHoldFlags
 }) => {
   const todayStr = new Date().toISOString().split('T')[0];
 
@@ -146,7 +171,8 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
   const [expNotes, setExpNotes] = useState('');
 
   // Section tabs
-  const [activeTab, setActiveTab] = useState<'payments' | 'installments' | 'expenses' | 'profit'>('payments');
+  const [activeTab, setActiveTab] = useState<'payments' | 'installments' | 'expenses' | 'profit' | 'archive'>('payments');
+  const [activeReceipt, setActiveReceipt] = useState<PaymentReceiptData | null>(null);
 
   const currency = contract?.currency || renewal?.currency || currencyFallback || 'ج.م';
 
@@ -202,7 +228,7 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
     if (!contract) return;
     const amount = Number(payAmount);
     if (!Number.isFinite(amount) || amount <= 0) return;
-    onRecordPayment(contract.id, {
+    const paymentPayload: Omit<ClientPaymentEntry, 'id' | 'createdAt'> = {
       clientContractId: contract.id,
       clientName: contract.clientName,
       amount,
@@ -212,7 +238,20 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
       referenceNumber: payRef.trim() || undefined,
       note: payNote.trim() || 'دفعة مالية مسجلة من ملف العميل',
       receivedBy: receivedByName || 'المدير العام'
-    });
+    };
+    onRecordPayment(contract.id, paymentPayload);
+
+    const syntheticPayment: ClientPaymentEntry = {
+      ...paymentPayload,
+      id: `pay-${Date.now()}`,
+      createdAt: new Date().toISOString()
+    };
+    const updatedContract: ClientFinancialContract = {
+      ...contract,
+      payments: [...(contract.payments || []), syntheticPayment]
+    };
+    setActiveReceipt(buildPaymentReceiptData(updatedContract, syntheticPayment));
+
     setPayAmount('');
     setPayRef('');
     setPayNote('');
@@ -222,12 +261,32 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
     if (!contract) return;
     const amt = Math.max(0, Number(instPayAmount || inst.amount) || 0);
     if (amt <= 0) return;
-    onRecordInstallmentPayment(contract.id, inst.id, {
+    const payData = {
       amount: amt,
       paymentDate: instPayDate || todayStr,
       paymentMethod: instPayMethod,
       note: `سداد ${inst.label}`
-    });
+    };
+    onRecordInstallmentPayment(contract.id, inst.id, payData);
+
+    const syntheticPayment: ClientPaymentEntry = {
+      id: `pay-${Date.now()}`,
+      clientContractId: contract.id,
+      clientName: contract.clientName,
+      amount: amt,
+      currency,
+      paymentDate: payData.paymentDate,
+      paymentMethod: payData.paymentMethod,
+      note: payData.note,
+      receivedBy: receivedByName || 'المدير العام',
+      createdAt: new Date().toISOString()
+    };
+    const updatedContract: ClientFinancialContract = {
+      ...contract,
+      payments: [...(contract.payments || []), syntheticPayment]
+    };
+    setActiveReceipt(buildPaymentReceiptData(updatedContract, syntheticPayment));
+
     setPayingInstId(null);
     setInstPayAmount('');
   };
@@ -495,13 +554,106 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
                 <span className="text-xs font-mono font-black text-slate-900 shrink-0">{progressPct}%</span>
               </div>
 
+              {/* Admin-Only Overdue Service Hold / Freeze New Tasks Control */}
+              {(() => {
+                const holdFlag = getOverdueClientServiceFlags({
+                  contracts: [contract],
+                  clientRenewals: renewal ? [renewal] : [],
+                  thresholdDays: contract.overdueFreezeThresholdDays ?? 10,
+                  todayStr: getTodayIsoDate()
+                }).get(contract.id);
+                const shouldWarnAdmin = Boolean(holdFlag?.isDelayedOverThreshold);
+                const maxOverdueDays = holdFlag?.maxOverdueDaysAdminOnly ?? 0;
+                const linkedRenewalId = renewal?.id || contract.clientId;
+                return (
+                  <div
+                    className={`rounded-2xl p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      contract.freezeNewTasks || shouldWarnAdmin
+                        ? 'bg-amber-50/90 border-amber-300'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert
+                        className={`w-4 h-4 mt-0.5 shrink-0 ${
+                          contract.freezeNewTasks
+                            ? 'text-rose-600'
+                            : shouldWarnAdmin
+                            ? 'text-amber-600'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <div className="text-xs">
+                        <div className="font-black text-slate-900 flex flex-wrap items-center gap-2">
+                          <span>حماية التأخير وتجميد المهام الجديدة (بدون كشف المبالغ للتيم)</span>
+                          {shouldWarnAdmin && (
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 text-[10px] font-black">
+                              تأخير {maxOverdueDays} يوم
+                            </span>
+                          )}
+                          {contract.freezeNewTasks && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black">
+                              <PauseCircle className="w-3 h-3" />
+                              مجمّد مؤقتاً
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
+                          عند تفعيل التجميد يظهر للفريق تنبيه هادئ بتعليق المهام الجديدة فقط بدون إظهار أي مبالغ أو تفاصيل مالية.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                      <label className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 font-bold text-slate-700">
+                        <span>مهلة التنبيه:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={90}
+                          value={contract.overdueFreezeThresholdDays ?? 10}
+                          onChange={e => {
+                            const days = Math.max(1, Math.min(90, Number(e.target.value) || 10));
+                            onUpdateContract(contract.id, { overdueFreezeThresholdDays: days });
+                          }}
+                          className="w-12 text-center font-mono font-black text-slate-900 bg-slate-50 rounded-md border border-slate-200 py-0.5"
+                        />
+                        <span>يوم</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextFreeze = !contract.freezeNewTasks;
+                          onUpdateContract(contract.id, { freezeNewTasks: nextFreeze });
+                          if (linkedRenewalId && onSyncClientHoldFlags) {
+                            onSyncClientHoldFlags(linkedRenewalId, {
+                              freezeNewTasks: nextFreeze,
+                              serviceHoldWarning: nextFreeze || shouldWarnAdmin
+                            });
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-black cursor-pointer transition-colors ${
+                          contract.freezeNewTasks
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-rose-600 hover:bg-rose-700 text-white'
+                        }`}
+                      >
+                        {contract.freezeNewTasks ? 'فك تجميد المهام' : 'تجميد المهام الجديدة'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Section Tabs */}
               <div className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200">
                 {[
                   { id: 'payments', label: `المدفوعات بالتاريخ (${(contract.payments || []).length})`, icon: Wallet },
                   { id: 'installments', label: `جدول الأقساط (${(contract.installments || []).length})`, icon: Calendar },
                   { id: 'expenses', label: `مصروفات العميل (${directExpensesList.length})`, icon: Receipt },
-                  { id: 'profit', label: 'تفاصيل الربحية وعمولة السيلز', icon: Percent }
+                  { id: 'profit', label: 'تفاصيل الربحية وعمولة السيلز', icon: Percent },
+                  { id: 'archive', label: 'العقد والدومين والسيرفر', icon: Globe }
                 ].map(tab => {
                   const Icon = tab.icon;
                   const active = activeTab === tab.id;
@@ -611,14 +763,27 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
                                     {p.referenceNumber ? ` • مرجع: ${p.referenceNumber}` : ''}
                                   </td>
                                   <td className="py-2.5 px-3 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => onDeletePayment(contract.id, p.id)}
-                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                      title="حذف الدفعة"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setActiveReceipt(buildPaymentReceiptData(contract, p))
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[10px] font-black cursor-pointer"
+                                        title="عرض وطباعة إيصال السداد الرسمي + واتساب"
+                                      >
+                                        <Receipt className="w-3.5 h-3.5" />
+                                        <span>إيصال</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => onDeletePayment(contract.id, p.id)}
+                                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                        title="حذف الدفعة"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               ))
@@ -990,10 +1155,35 @@ export const ClientFinancialFileModal: React.FC<ClientFinancialFileModalProps> =
                   </div>
                 </div>
               )}
+              {/* TAB 5: Contract PDF Archive + Domain & Hosting Tracker */}
+              {activeTab === 'archive' && (
+                <DomainHostingTrackerCard
+                  domainName={contract.domainName || renewal?.domainName}
+                  domainExpiryDate={contract.domainExpiryDate || renewal?.domainExpiryDate}
+                  hostingProvider={contract.hostingProvider || renewal?.hostingProvider}
+                  hostingExpiryDate={contract.hostingExpiryDate || renewal?.hostingExpiryDate}
+                  contractPdfUrl={contract.contractPdfUrl || renewal?.contractPdfUrl}
+                  contractPdfName={contract.contractPdfName || renewal?.contractPdfName}
+                  canEdit={true}
+                  onSave={updates => {
+                    onUpdateContract(contract.id, updates);
+                    const linkedRenewalId = renewal?.id || contract.clientId;
+                    if (linkedRenewalId && onSyncClientHoldFlags) {
+                      onSyncClientHoldFlags(linkedRenewalId, updates);
+                    }
+                  }}
+                />
+              )}
             </>
           ) : null}
         </div>
       </div>
+
+      <PaymentReceiptModal
+        receipt={activeReceipt}
+        brandName={brandName}
+        onClose={() => setActiveReceipt(null)}
+      />
     </div>
   );
 };

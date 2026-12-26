@@ -14,6 +14,7 @@ import {
   Clock,
   Sparkles,
   AlertCircle,
+  AlertTriangle,
   Tag,
   Bell,
   Lock,
@@ -234,6 +235,9 @@ export const QuickModals: React.FC = () => {
     if (!taskTitle.trim()) return;
 
     const selectedClient = clientRenewals.find(c => c.id === taskClientRenewalId);
+    if (selectedClient?.freezeNewTasks && !isManager) {
+      return;
+    }
     const selectedAM = team.find(m => m.id === taskAccountManagerId);
     const selectedMember = team.find(m => m.id === taskAssignee);
 
@@ -740,6 +744,26 @@ export const QuickModals: React.FC = () => {
                     <span>إذا تركت الحقل "عام"، فلن تظهر هذه المهمة في لوحة أي أكونت مانجر، بل ستظهر في لوحة الإدارة والموظف المكلف فقط.</span>
                   </div>
                 )}
+                {(() => {
+                  const chosen = clientRenewals.find(c => c.id === taskClientRenewalId);
+                  if (!chosen || (!chosen.freezeNewTasks && !chosen.serviceHoldWarning)) return null;
+                  return (
+                    <div
+                      className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 font-bold ${
+                        chosen.freezeNewTasks
+                          ? 'bg-rose-50 border-rose-200 text-rose-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        {chosen.freezeNewTasks
+                          ? 'تم تعليق إضافة مهام جديدة لهذا العميل مؤقتاً — يُرجى مراجعة الإدارة.'
+                          : 'تنبيه إداري: يُفضّل مراجعة الإدارة قبل فتح مهام إضافية لهذا العميل.'}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* DEADLINE & DELIVERY TIME SECTION (تحديد موعد التسليم) */}
@@ -982,7 +1006,10 @@ export const QuickModals: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                disabled={Boolean(
+                  !isManager && clientRenewals.find(c => c.id === taskClientRenewalId)?.freezeNewTasks
+                )}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs cursor-pointer"
               >
                 حفظ المهمة وتعيين الموعد
               </button>

@@ -2455,6 +2455,7 @@ async function startServer() {
         monthlyPayrolls,
         recurringObligations,
         financialAccounts,
+        kpiBonusTargets,
         actorId
       } = req.body || {};
       const current = readCurrentData();
@@ -2476,6 +2477,9 @@ async function startServer() {
       if (Array.isArray(financialAccounts)) {
         current.financialAccounts = financialAccounts;
       }
+      if (Array.isArray(kpiBonusTargets)) {
+        current.kpiBonusTargets = kpiBonusTargets;
+      }
       saveData(current);
       broadcastLiveSync({
         type: 'FINANCE_MUTATION',
@@ -2484,6 +2488,7 @@ async function startServer() {
         monthlyPayrolls: current.monthlyPayrolls,
         recurringObligations: current.recurringObligations,
         financialAccounts: current.financialAccounts,
+        kpiBonusTargets: current.kpiBonusTargets,
         updatedAt: current.updatedAt
       });
       return res.json({
