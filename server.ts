@@ -560,6 +560,7 @@ async function startServer() {
       const updatedItem = {
         ...calendar[idx],
         status: decision,
+        workflowStage: decision === 'approved' ? 'scheduled' : 'design',
         clientNote: decision === 'revision_requested' ? rawNote : (rawNote || calendar[idx].clientNote || ''),
         clientRespondedAt: nowIso,
         updatedAt: nowIso
@@ -604,12 +605,23 @@ async function startServer() {
       });
       current.notifications = notifications.slice(0, 150);
 
+      current.tasksUpdatedAt = nowIso;
       saveData(current);
+      broadcastLiveSync({
+        type: 'SOCIAL_MUTATION',
+        clientId: client.id,
+        itemId: updatedItem.id,
+        status: updatedItem.status,
+        workflowStage: updatedItem.workflowStage,
+        tasksUpdatedAt: current.tasksUpdatedAt,
+        updatedAt: current.updatedAt
+      });
       broadcastLiveSync({
         type: 'CONTENT_CALENDAR_PORTAL_RESPONSE',
         clientId: client.id,
         itemId: updatedItem.id,
         status: updatedItem.status,
+        workflowStage: updatedItem.workflowStage,
         notifications: current.notifications,
         updatedAt: current.updatedAt
       });
@@ -620,11 +632,16 @@ async function startServer() {
           id: updatedItem.id,
           month: updatedItem.month,
           publishDate: updatedItem.publishDate,
+          publishTime: updatedItem.publishTime,
           contentType: updatedItem.contentType,
+          format: updatedItem.format,
           platform: updatedItem.platform,
           title: updatedItem.title,
           captionOrBrief: updatedItem.captionOrBrief,
+          hashtags: updatedItem.hashtags,
           mediaUrl: sanitizeSafeExternalUrl(updatedItem.mediaUrl),
+          publishedUrl: sanitizeSafeExternalUrl(updatedItem.publishedUrl),
+          workflowStage: updatedItem.workflowStage,
           status: updatedItem.status,
           clientNote: updatedItem.clientNote,
           clientRespondedAt: updatedItem.clientRespondedAt
@@ -680,6 +697,10 @@ async function startServer() {
         clientRevisionConfigs: _hiddenRevisionConfigs,
         clientRevisionRequests: _hiddenRevisionRequests,
         clientContentCalendar: _hiddenContentCalendar,
+        socialPackages: _hiddenSocialPackages,
+        socialAdCampaigns: _hiddenSocialAdCampaigns,
+        socialMonthlyMetrics: _hiddenSocialMonthlyMetrics,
+        socialIdeasBank: _hiddenSocialIdeasBank,
         ...safeData
       } = data || {};
       return res.json({ ...safeData, engine: 'node-express-sse', sseSupported: true });
@@ -2960,11 +2981,437 @@ async function startServer() {
         list.unshift(cleanItem);
       }
       current.clientContentCalendar = list;
+      current.tasksUpdatedAt = nowIso;
       saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'posts', updatedAt: current.updatedAt });
       return res.json({ ok: true, item: cleanItem, items: list });
     } catch (err) {
       console.error('Error mutating content calendar:', err);
       return res.status(500).json({ error: 'تعذر حفظ عنصر تقويم المحتوى' });
+    }
+  });
+
+  // ==================== SOCIAL MEDIA MANAGEMENT HUB API ====================
+  const isManagerOrAdminActor = (teamList: any[], actorId: string): boolean => {
+    if (!actorId) return false;
+    if (isExplicitStrictAdminActor(teamList, actorId)) return true;
+    const member = (Array.isArray(teamList) ? teamList : []).find(
+      (m: any) => m && (m.id === actorId || m.username === actorId)
+    );
+    return Boolean(member && (member.accessLevel === 'admin' || member.accessLevel === 'manager'));
+  };
+
+  const VALID_SOCIAL_STAGES = ['idea', 'copy', 'design', 'internal_review', 'client_approval', 'scheduled', 'published'];
+  const VALID_SOCIAL_FORMATS = ['image', 'carousel', 'reel', 'story', 'video', 'article'];
+  const VALID_SOCIAL_TYPES = ['post', 'reel', 'article', 'story', 'ad', 'design'];
+  const VALID_SOCIAL_STATUSES = ['draft', 'awaiting_approval', 'approved', 'revision_requested', 'published'];
+
+  const sanitizeSocialMediaUrl = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/api/')) return trimmed.slice(0, 500);
+    return sanitizeSafeExternalUrl(trimmed) || '';
+  };
+
+  const statusFromStageServer = (stage: string, prevStatus?: string): string => {
+    if (stage === 'published') return 'published';
+    if (stage === 'scheduled') return 'approved';
+    if (stage === 'client_approval') return 'awaiting_approval';
+    if (prevStatus === 'revision_requested' && (stage === 'copy' || stage === 'design')) {
+      return 'revision_requested';
+    }
+    return 'draft';
+  };
+
+  // Fetch full Social Media Hub dataset (team gets posts/ideas/package quotas without fees; managers/admins get full financials)
+  app.get('/api/social', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      const isPrivileged = isManagerOrAdminActor(current.team, actorId);
+      const rawPackages: any[] = Array.isArray(current.socialPackages) ? current.socialPackages : [];
+      const packages = isPrivileged
+        ? rawPackages
+        : rawPackages.map(({ monthlyPackageFee: _fee, currency: _cur, ...rest }) => rest);
+
+      return res.json({
+        posts: Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [],
+        packages,
+        campaigns: isPrivileged && Array.isArray(current.socialAdCampaigns) ? current.socialAdCampaigns : [],
+        monthlyMetrics: isPrivileged && Array.isArray(current.socialMonthlyMetrics) ? current.socialMonthlyMetrics : [],
+        ideas: Array.isArray(current.socialIdeasBank) ? current.socialIdeasBank : [],
+        canManageFinancials: isPrivileged,
+        updatedAt: current.updatedAt
+      });
+    } catch (err) {
+      console.error('Error reading social hub data:', err);
+      return res.status(500).json({ error: 'تعذر تحميل بيانات إدارة السوشيال ميديا' });
+    }
+  });
+
+  // Create / Update / Move Stage / Reorder Grid / Delete Social Post (backed by clientContentCalendar)
+  app.post('/api/social/posts', (req, res) => {
+    try {
+      const { action, item, id, stage, orderedIds } = req.body || {};
+      const current = readCurrentData();
+      const list: any[] = Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [];
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        const targetId = String(id || '').trim();
+        if (!targetId) return res.status(400).json({ error: 'معرف البوست مطلوب' });
+        current.clientContentCalendar = list.filter(i => i && i.id !== targetId);
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'posts', updatedAt: current.updatedAt });
+        return res.json({ ok: true, posts: current.clientContentCalendar });
+      }
+
+      if (action === 'reorder-grid' && Array.isArray(orderedIds)) {
+        const orderMap = new Map<string, number>();
+        orderedIds.forEach((pid: unknown, idx: number) => {
+          if (typeof pid === 'string' && pid.trim()) orderMap.set(pid.trim(), idx + 1);
+        });
+        current.clientContentCalendar = list.map(p =>
+          p && orderMap.has(p.id) ? { ...p, gridOrder: orderMap.get(p.id), updatedAt: nowIso } : p
+        );
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'posts', updatedAt: current.updatedAt });
+        return res.json({ ok: true, posts: current.clientContentCalendar });
+      }
+
+      if (action === 'move-stage') {
+        const targetId = String(id || '').trim();
+        const nextStage = String(stage || '').trim();
+        if (!targetId || !VALID_SOCIAL_STAGES.includes(nextStage)) {
+          return res.status(400).json({ error: 'المرحلة أو معرف البوست غير صالح' });
+        }
+        const idx = list.findIndex(i => i && i.id === targetId);
+        if (idx === -1) return res.status(404).json({ error: 'البوست غير موجود' });
+        list[idx] = {
+          ...list[idx],
+          workflowStage: nextStage,
+          status: statusFromStageServer(nextStage, list[idx].status),
+          updatedAt: nowIso
+        };
+        current.clientContentCalendar = list;
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'posts', post: list[idx], updatedAt: current.updatedAt });
+        return res.json({ ok: true, post: list[idx], posts: list });
+      }
+
+      if (!item || !item.clientId || !item.title) {
+        return res.status(400).json({ error: 'العميل وعنوان البوست مطلوبان' });
+      }
+
+      const safeId = String(item.id || `soc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80);
+      const publishDate = /^\d{4}-\d{2}-\d{2}$/.test(String(item.publishDate || ''))
+        ? String(item.publishDate)
+        : nowIso.slice(0, 10);
+      const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(item.dueDate || '')) ? String(item.dueDate) : undefined;
+      const publishTime = /^\d{2}:\d{2}$/.test(String(item.publishTime || '')) ? String(item.publishTime) : undefined;
+      const workflowStage = VALID_SOCIAL_STAGES.includes(item.workflowStage) ? item.workflowStage : undefined;
+      const existingIdx = list.findIndex(i => i && i.id === safeId);
+      const existing = existingIdx >= 0 ? list[existingIdx] : null;
+      const effectiveStage = workflowStage || existing?.workflowStage || 'idea';
+      const status = VALID_SOCIAL_STATUSES.includes(item.status)
+        ? item.status
+        : statusFromStageServer(effectiveStage, existing?.status);
+
+      const cleanMetrics =
+        item.metrics && typeof item.metrics === 'object'
+          ? {
+              reach: Math.max(0, Number(item.metrics.reach) || 0),
+              likes: Math.max(0, Number(item.metrics.likes) || 0),
+              comments: Math.max(0, Number(item.metrics.comments) || 0),
+              shares: Math.max(0, Number(item.metrics.shares) || 0),
+              saves: Math.max(0, Number(item.metrics.saves) || 0),
+              clicks: Math.max(0, Number(item.metrics.clicks) || 0)
+            }
+          : existing?.metrics;
+
+      const cleanSlides = Array.isArray(item.carouselSlides)
+        ? item.carouselSlides.map((u: unknown) => sanitizeSocialMediaUrl(u)).filter(Boolean).slice(0, 10)
+        : existing?.carouselSlides;
+
+      const cleanPost = {
+        ...(existing || {}),
+        id: safeId,
+        clientId: String(item.clientId).slice(0, 100),
+        clientName: String(item.clientName || existing?.clientName || '-').slice(0, 140),
+        month: String(item.month || publishDate).slice(0, 7),
+        publishDate,
+        publishTime,
+        dueDate,
+        contentType: VALID_SOCIAL_TYPES.includes(item.contentType) ? item.contentType : existing?.contentType || 'post',
+        format: VALID_SOCIAL_FORMATS.includes(item.format) ? item.format : existing?.format || 'image',
+        platform: String(item.platform || existing?.platform || 'Instagram').slice(0, 60),
+        title: String(item.title).slice(0, 220),
+        captionOrBrief: String(item.captionOrBrief ?? existing?.captionOrBrief ?? '').slice(0, 4000),
+        hashtags: item.hashtags !== undefined ? String(item.hashtags).slice(0, 1500) : existing?.hashtags || '',
+        mediaUrl: item.mediaUrl !== undefined ? sanitizeSocialMediaUrl(item.mediaUrl) : existing?.mediaUrl || '',
+        carouselSlides: cleanSlides,
+        publishedUrl: item.publishedUrl !== undefined ? sanitizeSocialMediaUrl(item.publishedUrl) : existing?.publishedUrl || '',
+        workflowStage: effectiveStage,
+        status,
+        writerId: item.writerId !== undefined ? String(item.writerId).slice(0, 80) : existing?.writerId || '',
+        writerName: item.writerName !== undefined ? String(item.writerName).slice(0, 120) : existing?.writerName || '',
+        designerId: item.designerId !== undefined ? String(item.designerId).slice(0, 80) : existing?.designerId || '',
+        designerName: item.designerName !== undefined ? String(item.designerName).slice(0, 120) : existing?.designerName || '',
+        gridOrder: item.gridOrder !== undefined ? Number(item.gridOrder) || undefined : existing?.gridOrder,
+        linkedTaskIds: Array.isArray(item.linkedTaskIds)
+          ? item.linkedTaskIds.map((t: unknown) => String(t).slice(0, 80)).filter(Boolean).slice(0, 20)
+          : existing?.linkedTaskIds || [],
+        manualMinutes: item.manualMinutes !== undefined ? Math.max(0, Number(item.manualMinutes) || 0) : existing?.manualMinutes || 0,
+        metrics: cleanMetrics,
+        clientNote: item.clientNote !== undefined ? String(item.clientNote).slice(0, 1000) : existing?.clientNote,
+        clientRespondedAt: item.clientRespondedAt ?? existing?.clientRespondedAt,
+        createdAt: existing?.createdAt || item.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+
+      if (existingIdx >= 0) {
+        list[existingIdx] = cleanPost;
+      } else {
+        list.unshift(cleanPost);
+      }
+      current.clientContentCalendar = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'posts', post: cleanPost, updatedAt: current.updatedAt });
+      return res.json({ ok: true, post: cleanPost, posts: list });
+    } catch (err) {
+      console.error('Error saving social post:', err);
+      return res.status(500).json({ error: 'تعذر حفظ البوست' });
+    }
+  });
+
+  // Save/update monthly social media package quota (manager/admin)
+  app.post('/api/social/packages', (req, res) => {
+    try {
+      const { actorId, pkg } = req.body || {};
+      const current = readCurrentData();
+      if (!isManagerOrAdminActor(current.team, String(actorId || ''))) {
+        return res.status(403).json({ error: 'صلاحية المدير أو الأدمن مطلوبة' });
+      }
+      if (!pkg || !pkg.clientId) {
+        return res.status(400).json({ error: 'العميل مطلوب' });
+      }
+      const list: any[] = Array.isArray(current.socialPackages) ? current.socialPackages : [];
+      const nowIso = new Date().toISOString();
+      const clientId = String(pkg.clientId).slice(0, 100);
+      const cleanPkg = {
+        id: String(pkg.id || `spkg-${clientId}`).slice(0, 120),
+        clientId,
+        clientName: String(pkg.clientName || '-').slice(0, 140),
+        postsTarget: Math.max(0, Number(pkg.postsTarget) || 0),
+        reelsTarget: Math.max(0, Number(pkg.reelsTarget) || 0),
+        storiesTarget: Math.max(0, Number(pkg.storiesTarget) || 0),
+        carouselsTarget: Math.max(0, Number(pkg.carouselsTarget) || 0),
+        monthlyPackageFee: Math.max(0, Number(pkg.monthlyPackageFee) || 0),
+        currency: String(pkg.currency || 'ج.م').slice(0, 16),
+        defaultHashtags: String(pkg.defaultHashtags || '').slice(0, 1500),
+        notes: String(pkg.notes || '').slice(0, 1000),
+        updatedAt: nowIso
+      };
+      const idx = list.findIndex(p => p && p.clientId === clientId);
+      if (idx >= 0) list[idx] = cleanPkg;
+      else list.push(cleanPkg);
+      current.socialPackages = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'packages', updatedAt: current.updatedAt });
+      return res.json({ ok: true, package: cleanPkg, packages: list });
+    } catch (err) {
+      console.error('Error saving social package:', err);
+      return res.status(500).json({ error: 'تعذر حفظ باقة السوشيال ميديا' });
+    }
+  });
+
+  // Save/delete paid ad campaign spend & leads (manager/admin)
+  app.post('/api/social/campaigns', (req, res) => {
+    try {
+      const { actorId, action, id, campaign } = req.body || {};
+      const current = readCurrentData();
+      if (!isManagerOrAdminActor(current.team, String(actorId || ''))) {
+        return res.status(403).json({ error: 'صلاحية المدير أو الأدمن مطلوبة' });
+      }
+      const list: any[] = Array.isArray(current.socialAdCampaigns) ? current.socialAdCampaigns : [];
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        current.socialAdCampaigns = list.filter(c => c && c.id !== String(id || ''));
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'campaigns', updatedAt: current.updatedAt });
+        return res.json({ ok: true, campaigns: current.socialAdCampaigns });
+      }
+
+      if (!campaign || !campaign.clientId || !campaign.campaignName) {
+        return res.status(400).json({ error: 'العميل واسم الحملة مطلوبان' });
+      }
+      const safeId = String(campaign.id || `sad-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80);
+      const cleanCamp = {
+        id: safeId,
+        clientId: String(campaign.clientId).slice(0, 100),
+        clientName: String(campaign.clientName || '-').slice(0, 140),
+        month: /^\d{4}-\d{2}$/.test(String(campaign.month || '')) ? String(campaign.month) : nowIso.slice(0, 7),
+        campaignName: String(campaign.campaignName).slice(0, 180),
+        platform: String(campaign.platform || 'Meta').slice(0, 60),
+        objective: ['messages', 'leads', 'awareness', 'traffic', 'conversions'].includes(campaign.objective) ? campaign.objective : 'messages',
+        budget: Math.max(0, Number(campaign.budget) || 0),
+        actualSpend: Math.max(0, Number(campaign.actualSpend) || 0),
+        leadsCount: Math.max(0, Math.round(Number(campaign.leadsCount) || 0)),
+        currency: String(campaign.currency || 'ج.م').slice(0, 16),
+        status: ['active', 'paused', 'completed'].includes(campaign.status) ? campaign.status : 'active',
+        notes: String(campaign.notes || '').slice(0, 800),
+        createdAt: campaign.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+      const idx = list.findIndex(c => c && c.id === safeId);
+      if (idx >= 0) list[idx] = { ...list[idx], ...cleanCamp };
+      else list.unshift(cleanCamp);
+      current.socialAdCampaigns = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'campaigns', updatedAt: current.updatedAt });
+      return res.json({ ok: true, campaign: cleanCamp, campaigns: list });
+    } catch (err) {
+      console.error('Error saving ad campaign:', err);
+      return res.status(500).json({ error: 'تعذر حفظ بيانات الحملة الإعلانية' });
+    }
+  });
+
+  // Save monthly social media KPI metrics (manager/admin)
+  app.post('/api/social/metrics', (req, res) => {
+    try {
+      const { actorId, metrics } = req.body || {};
+      const current = readCurrentData();
+      if (!isManagerOrAdminActor(current.team, String(actorId || ''))) {
+        return res.status(403).json({ error: 'صلاحية المدير أو الأدمن مطلوبة' });
+      }
+      if (!metrics || !metrics.clientId || !/^\d{4}-\d{2}$/.test(String(metrics.month || ''))) {
+        return res.status(400).json({ error: 'العميل والشهر مطلوبان' });
+      }
+      const list: any[] = Array.isArray(current.socialMonthlyMetrics) ? current.socialMonthlyMetrics : [];
+      const nowIso = new Date().toISOString();
+      const keyId = `smet-${String(metrics.clientId).slice(0, 80)}-${String(metrics.month)}`;
+      const cleanMetric = {
+        id: String(metrics.id || keyId).slice(0, 120),
+        clientId: String(metrics.clientId).slice(0, 100),
+        clientName: String(metrics.clientName || '-').slice(0, 140),
+        month: String(metrics.month),
+        platform: String(metrics.platform || 'الكل').slice(0, 60),
+        followersStart: Math.max(0, Math.round(Number(metrics.followersStart) || 0)),
+        followersEnd: Math.max(0, Math.round(Number(metrics.followersEnd) || 0)),
+        reach: Math.max(0, Math.round(Number(metrics.reach) || 0)),
+        engagement: Math.max(0, Math.round(Number(metrics.engagement) || 0)),
+        profileVisits: Math.max(0, Math.round(Number(metrics.profileVisits) || 0)),
+        highlights: String(metrics.highlights || '').slice(0, 1000),
+        updatedAt: nowIso
+      };
+      const idx = list.findIndex(m => m && m.clientId === cleanMetric.clientId && m.month === cleanMetric.month);
+      if (idx >= 0) list[idx] = cleanMetric;
+      else list.unshift(cleanMetric);
+      current.socialMonthlyMetrics = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'metrics', updatedAt: current.updatedAt });
+      return res.json({ ok: true, metric: cleanMetric, monthlyMetrics: list });
+    } catch (err) {
+      console.error('Error saving social metrics:', err);
+      return res.status(500).json({ error: 'تعذر حفظ مؤشرات الشهر' });
+    }
+  });
+
+  // Save/delete idea, season, caption template, or hashtag set (collaborative for team)
+  app.post('/api/social/ideas', (req, res) => {
+    try {
+      const { action, id, idea } = req.body || {};
+      const current = readCurrentData();
+      const list: any[] = Array.isArray(current.socialIdeasBank) ? current.socialIdeasBank : [];
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        current.socialIdeasBank = list.filter(i => i && i.id !== String(id || ''));
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'ideas', updatedAt: current.updatedAt });
+        return res.json({ ok: true, ideas: current.socialIdeasBank });
+      }
+
+      if (!idea || !idea.title) {
+        return res.status(400).json({ error: 'عنوان الفكرة أو القالب مطلوب' });
+      }
+      const safeId = String(idea.id || `sidea-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80);
+      const cleanIdea = {
+        id: safeId,
+        clientId: idea.clientId ? String(idea.clientId).slice(0, 100) : '',
+        clientName: idea.clientName ? String(idea.clientName).slice(0, 140) : 'عام لكل العملاء',
+        category: ['idea', 'season', 'caption_template', 'hashtag_set'].includes(idea.category) ? idea.category : 'idea',
+        title: String(idea.title).slice(0, 200),
+        content: String(idea.content || '').slice(0, 3000),
+        platform: String(idea.platform || 'الكل').slice(0, 60),
+        seasonDate: /^\d{4}-\d{2}-\d{2}$/.test(String(idea.seasonDate || '')) ? String(idea.seasonDate) : '',
+        tags: Array.isArray(idea.tags)
+          ? idea.tags.map((t: unknown) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+          : [],
+        createdBy: String(idea.createdBy || '').slice(0, 100),
+        createdAt: idea.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+      const idx = list.findIndex(i => i && i.id === safeId);
+      if (idx >= 0) list[idx] = { ...list[idx], ...cleanIdea };
+      else list.unshift(cleanIdea);
+      current.socialIdeasBank = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'SOCIAL_MUTATION', scope: 'ideas', updatedAt: current.updatedAt });
+      return res.json({ ok: true, idea: cleanIdea, ideas: list });
+    } catch (err) {
+      console.error('Error saving social idea:', err);
+      return res.status(500).json({ error: 'تعذر حفظ الفكرة' });
+    }
+  });
+
+  // Enable and return shareable public client approval portal link
+  app.post('/api/social/portal-link', (req, res) => {
+    try {
+      const { actorId, clientId } = req.body || {};
+      const current = readCurrentData();
+      if (!isManagerOrAdminActor(current.team, String(actorId || ''))) {
+        return res.status(403).json({ error: 'صلاحية المدير أو الأدمن مطلوبة' });
+      }
+      const renewals: any[] = Array.isArray(current.clientRenewals) ? current.clientRenewals : [];
+      const idx = renewals.findIndex(r => r && r.id === String(clientId || ''));
+      if (idx === -1) {
+        return res.status(404).json({ error: 'العميل غير موجود' });
+      }
+      let token = renewals[idx].portalShareToken;
+      if (!token || !isValidPortalShareToken(token)) {
+        token = `sm_cl_${crypto.randomBytes(12).toString('hex')}`;
+      }
+      renewals[idx] = {
+        ...renewals[idx],
+        portalShareToken: token,
+        portalEnabled: true
+      };
+      current.clientRenewals = renewals;
+      current.tasksUpdatedAt = new Date().toISOString();
+      saveData(current);
+      broadcastLiveSync({
+        type: 'RENEWAL_MUTATION',
+        clientRenewals: current.clientRenewals,
+        tasksUpdatedAt: current.tasksUpdatedAt,
+        updatedAt: current.updatedAt
+      });
+      return res.json({ ok: true, token, clientId: renewals[idx].id });
+    } catch (err) {
+      console.error('Error enabling portal link:', err);
+      return res.status(500).json({ error: 'تعذر إنشاء رابط موافقة العميل' });
     }
   });
 

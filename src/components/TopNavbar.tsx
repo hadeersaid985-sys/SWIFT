@@ -242,6 +242,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
       case 'payroll':
       case 'salaries':
         return '';
+      case 'social_media':
+        return 'إدارة السوشيال ميديا';
       case 'profile':
         return 'الملف الشخصي وإعدادات الحساب 👤';
       default:

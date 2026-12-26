@@ -461,9 +461,11 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-bold text-slate-600">{item.publishDate}</span>
+                          <span className="font-mono font-bold text-slate-600">
+                            {item.publishDate}{item.publishTime ? ` • ${item.publishTime}` : ''}
+                          </span>
                           <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold">
-                            {typeLabel} • {item.platform}
+                            {item.format === 'carousel' ? 'كاروسيل' : typeLabel} • {item.platform}
                           </span>
                         </div>
                         <span className={`px-2.5 py-0.5 rounded-full font-black ${
@@ -476,6 +478,14 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
                         </span>
                       </div>
 
+                      {item.mediaUrl && /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(item.mediaUrl) && (
+                        <img
+                          src={item.mediaUrl}
+                          alt={item.title}
+                          className="w-full h-48 object-cover rounded-xl border border-slate-200 bg-slate-100"
+                        />
+                      )}
+
                       <div>
                         <h3 className="text-sm font-black text-slate-900">{item.title}</h3>
                         {item.captionOrBrief && (
@@ -483,19 +493,37 @@ export const PublicClientPortalView: React.FC<PublicClientPortalViewProps> = ({ 
                             {item.captionOrBrief}
                           </p>
                         )}
+                        {item.hashtags && (
+                          <p className="text-[11px] text-indigo-600 font-semibold mt-1.5" dir="auto">
+                            {item.hashtags}
+                          </p>
+                        )}
                       </div>
 
-                      {item.mediaUrl && (
-                        <a
-                          href={item.mediaUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:underline"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>معاينة التصميم أو الملف</span>
-                        </a>
-                      )}
+                      <div className="flex flex-wrap items-center gap-3">
+                        {item.mediaUrl && (
+                          <a
+                            href={item.mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:underline"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>معاينة التصميم أو الملف</span>
+                          </a>
+                        )}
+                        {item.publishedUrl && (
+                          <a
+                            href={item.publishedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:underline"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>رابط البوست المنشور</span>
+                          </a>
+                        )}
+                      </div>
 
                       {item.clientNote && (
                         <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-700">

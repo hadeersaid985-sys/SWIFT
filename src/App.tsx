@@ -30,6 +30,7 @@ import { SalesCommissionView } from './components/sales/SalesCommissionView';
 import { MarketingIdeasThoughtsView } from './components/marketing/MarketingIdeasThoughtsView';
 import { PerformanceEvaluationView } from './components/performance/PerformanceEvaluationView';
 import { OperationsSuiteView } from './components/operations/OperationsSuiteView';
+import { SocialMediaHubView } from './components/social/SocialMediaHubView';
 import { QuickModals } from './components/modals/QuickModals';
 import { LoginModal } from './components/auth/LoginModal';
 import { EmployeeLoginPage } from './components/auth/EmployeeLoginPage';
@@ -272,6 +273,7 @@ const AppContent: React.FC = () => {
     'meetings',
     'mail',
     'chat',
+    'social_media',
     'operations',
     'profile',
     ...(isSalesUser ? ['leads'] : []),
@@ -537,9 +539,10 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'chat' && <TeamChatView />}
               {effectiveTab === 'leads' && isSalesUser && <LeadsView />}
               {effectiveTab === 'seo_daily_report' && isCurrentUserInSeoTeam && <SeoDailyExcelView />}
+              {effectiveTab === 'social_media' && <SocialMediaHubView />}
               {effectiveTab === 'operations' && <OperationsSuiteView />}
               {effectiveTab === 'tasks' && <TasksView />}
-              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'operations', 'tasks', ...(isSalesUser ? ['leads'] : []), ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'social_media', 'operations', 'tasks', ...(isSalesUser ? ['leads'] : []), ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])].includes(effectiveTab) && (
                 <WorkQueueView />
               )}
             </>
@@ -580,6 +583,7 @@ const AppContent: React.FC = () => {
               )}
               {effectiveTab === 'sales_commissions' && <SalesCommissionView />}
               {effectiveTab === 'marketing_ideas' && <MarketingIdeasThoughtsView />}
+              {effectiveTab === 'social_media' && <SocialMediaHubView />}
               {effectiveTab === 'operations' && <OperationsSuiteView />}
 
               {/* Sub-views from Sales menu */}
@@ -592,7 +596,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'campaigns' && <ReportsListView />}
 
               {/* Fallback for unlisted manager tabs */}
-              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'team_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'operations', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'team_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'social_media', 'operations', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
                 <ReportsListView />
               )}
             </>

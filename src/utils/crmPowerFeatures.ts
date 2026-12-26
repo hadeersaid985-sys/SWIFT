@@ -1102,11 +1102,19 @@ export function buildPublicClientPortalPayload(params: {
         id: item.id,
         month: item.month,
         publishDate: item.publishDate,
+        publishTime: item.publishTime,
         contentType: item.contentType,
+        format: item.format,
         platform: item.platform,
         title: item.title,
         captionOrBrief: item.captionOrBrief,
+        hashtags: item.hashtags,
         mediaUrl: sanitizeSafePublicUrl(item.mediaUrl),
+        carouselSlides: Array.isArray(item.carouselSlides)
+          ? item.carouselSlides.map(u => sanitizeSafePublicUrl(u)).filter((u): u is string => Boolean(u))
+          : undefined,
+        publishedUrl: sanitizeSafePublicUrl(item.publishedUrl),
+        workflowStage: item.workflowStage,
         status: item.status as Exclude<ClientContentCalendarItem['status'], 'draft'>,
         clientNote: item.clientNote,
         clientRespondedAt: item.clientRespondedAt

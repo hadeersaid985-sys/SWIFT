@@ -361,11 +361,19 @@ export function buildPublicPortalContentItems(
       id: item.id,
       month: item.month,
       publishDate: item.publishDate,
+      publishTime: item.publishTime,
       contentType: item.contentType,
+      format: item.format,
       platform: item.platform,
       title: item.title,
       captionOrBrief: item.captionOrBrief,
+      hashtags: item.hashtags,
       mediaUrl: sanitizeSafeExternalUrl(item.mediaUrl),
+      carouselSlides: Array.isArray(item.carouselSlides)
+        ? item.carouselSlides.map(u => sanitizeSafeExternalUrl(u)).filter((u): u is string => Boolean(u))
+        : undefined,
+      publishedUrl: sanitizeSafeExternalUrl(item.publishedUrl),
+      workflowStage: item.workflowStage,
       status: item.status as Exclude<ClientContentCalendarItem['status'], 'draft'>,
       clientNote: item.clientNote,
       clientRespondedAt: item.clientRespondedAt

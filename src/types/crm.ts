@@ -1555,7 +1555,7 @@ export interface ClientRevisionSummary {
   currency: string;
 }
 
-// ==================== تقويم المحتوى وموافقة العميل ====================
+// ==================== تقويم المحتوى وإدارة السوشيال ميديا وموافقة العميل ====================
 export type ContentCalendarItemType = 'post' | 'reel' | 'article' | 'story' | 'ad' | 'design';
 export type ContentCalendarStatus =
   | 'draft'
@@ -1564,18 +1564,53 @@ export type ContentCalendarStatus =
   | 'revision_requested'
   | 'published';
 
+export type SocialPostStage =
+  | 'idea'
+  | 'copy'
+  | 'design'
+  | 'internal_review'
+  | 'client_approval'
+  | 'scheduled'
+  | 'published';
+
+export type SocialPostFormat = 'image' | 'carousel' | 'reel' | 'story' | 'video' | 'article';
+
+export interface SocialPostMetrics {
+  reach?: number;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  saves?: number;
+  clicks?: number;
+}
+
 export interface ClientContentCalendarItem {
   id: string;
   clientId: string;
   clientName: string;
   month: string; // YYYY-MM
   publishDate: string; // YYYY-MM-DD
+  publishTime?: string; // HH:mm
+  dueDate?: string; // YYYY-MM-DD (delivery deadline for copy/design)
   contentType: ContentCalendarItemType;
+  format?: SocialPostFormat;
   platform: string;
   title: string;
   captionOrBrief: string;
+  hashtags?: string;
   mediaUrl?: string;
+  carouselSlides?: string[];
+  publishedUrl?: string;
   status: ContentCalendarStatus;
+  workflowStage?: SocialPostStage;
+  writerId?: string;
+  writerName?: string;
+  designerId?: string;
+  designerName?: string;
+  gridOrder?: number;
+  linkedTaskIds?: string[];
+  manualMinutes?: number;
+  metrics?: SocialPostMetrics;
   clientNote?: string;
   clientRespondedAt?: string;
   createdAt: string;
@@ -1586,12 +1621,84 @@ export interface PublicPortalContentItem {
   id: string;
   month: string;
   publishDate: string;
+  publishTime?: string;
   contentType: ContentCalendarItemType;
+  format?: SocialPostFormat;
   platform: string;
   title: string;
   captionOrBrief: string;
+  hashtags?: string;
   mediaUrl?: string;
+  carouselSlides?: string[];
+  publishedUrl?: string;
+  workflowStage?: SocialPostStage;
   status: Exclude<ContentCalendarStatus, 'draft'>;
   clientNote?: string;
   clientRespondedAt?: string;
 }
+
+export interface SocialPackageQuota {
+  id: string;
+  clientId: string;
+  clientName: string;
+  postsTarget: number;
+  reelsTarget: number;
+  storiesTarget: number;
+  carouselsTarget?: number;
+  monthlyPackageFee?: number;
+  currency?: string;
+  defaultHashtags?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface SocialAdCampaign {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  campaignName: string;
+  platform: string;
+  objective?: 'messages' | 'leads' | 'awareness' | 'traffic' | 'conversions';
+  budget: number;
+  actualSpend: number;
+  leadsCount: number;
+  currency: string;
+  status: 'active' | 'paused' | 'completed';
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SocialMonthlyMetrics {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  platform?: string;
+  followersStart: number;
+  followersEnd: number;
+  reach: number;
+  engagement: number;
+  profileVisits?: number;
+  highlights?: string;
+  updatedAt: string;
+}
+
+export type SocialIdeaCategory = 'idea' | 'season' | 'caption_template' | 'hashtag_set';
+
+export interface SocialIdeaItem {
+  id: string;
+  clientId?: string; // empty = shared across agency
+  clientName?: string;
+  category: SocialIdeaCategory;
+  title: string;
+  content: string;
+  platform?: string;
+  seasonDate?: string; // YYYY-MM-DD for seasons/holidays
+  tags?: string[];
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+

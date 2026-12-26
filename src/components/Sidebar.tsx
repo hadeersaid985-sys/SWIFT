@@ -43,7 +43,8 @@ import {
   AtSign,
   Award,
   ShieldCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Sparkles
 } from 'lucide-react';
 import { useCRM, isTaskAssignedToUser, isUserMentionedInTask } from '../context/CRMContext';
 import { useChat } from '../context/ChatContext';
@@ -397,7 +398,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                     )}
                   </button>
 
-                  {/* 7b. طلبات السُلف والإجازات للموظف */}
+                  {/* 7b. إدارة السوشيال ميديا */}
+                  <button
+                    onClick={() => handleSelectTab('social_media')}
+                    className={`w-full text-right flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                      activeTab === 'social_media'
+                        ? 'bg-[#2563eb] text-white font-bold shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-[#24375a]/70'
+                    }`}
+                    title="إدارة السوشيال ميديا والمحتوى"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Sparkles className="w-4 h-4 shrink-0 text-amber-300" />
+                      {!isCollapsed && <span className="truncate">إدارة السوشيال ميديا</span>}
+                    </div>
+                  </button>
+
+                  {/* 7c. طلبات السُلف والإجازات للموظف */}
                   <button
                     onClick={() => handleSelectTab('operations')}
                     className={`w-full text-right flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
@@ -1153,6 +1170,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
 
               {(!isCollapsed ? marketingOpen : true) && (
                 <div className="space-y-0.5 pr-2 mt-0.5">
+                  <button
+                    onClick={() => handleSelectTab('social_media')}
+                    className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'social_media' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
+                    }`}
+                    title="إدارة السوشيال ميديا والمحتوى"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'social_media' ? 'text-white' : 'text-amber-300'}`} />
+                    {!isCollapsed && <span>إدارة السوشيال ميديا</span>}
+                  </button>
+
                   <button
                     onClick={() => handleSelectTab('marketing')}
                     className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
