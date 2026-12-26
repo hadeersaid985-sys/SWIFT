@@ -1702,3 +1702,154 @@ export interface SocialIdeaItem {
   updatedAt?: string;
 }
 
+// ============================================================================
+// AGENCY OPERATIONS SUITE (9 FEATURES: SEO, WEB, PRODUCTION, IDENTITY, PULSE)
+// ============================================================================
+
+export interface SeoKeywordEntry {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  keyword: string;
+  targetUrl?: string;
+  rankStart?: number; // ترتيب أول الشهر (الأقل أفضل)
+  rankEnd?: number; // ترتيب آخر الشهر
+  searchVolume?: number;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface SeoBacklinkEntry {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  sourceDomain: string;
+  backlinkUrl: string;
+  targetUrl?: string;
+  anchorText?: string;
+  status: 'active' | 'pending' | 'lost';
+  publishedAt?: string;
+  updatedAt: string;
+}
+
+export interface SeoMonthlyClientSummary {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string; // YYYY-MM
+  articlesPublished: number;
+  articlesTarget?: number;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface LaunchQaCheckItem {
+  id: string;
+  label: string;
+  category: 'الأداء' | 'الموبايل' | 'الأمان' | 'التتبع' | 'المحتوى';
+  done: boolean;
+  note?: string;
+}
+
+export interface SiteLaunchQaRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  siteUrl: string;
+  targetLaunchDate?: string;
+  speedScore?: number; // 0-100 PageSpeed
+  items: LaunchQaCheckItem[];
+  ownerName?: string;
+  updatedAt: string;
+}
+
+export interface SiteSslBackupRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  domain: string;
+  hostingProvider?: string;
+  sslExpiryDate?: string; // YYYY-MM-DD
+  backupFrequency: 'weekly' | 'biweekly' | 'monthly';
+  lastBackupDate?: string; // YYYY-MM-DD
+  nextBackupDate?: string; // YYYY-MM-DD
+  backupLocation?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface ClientBrandKit {
+  id: string;
+  clientId: string;
+  clientName: string;
+  logoUrls: string[];
+  colorPalette: Array<{ name: string; hex: string }>;
+  fonts: string;
+  toneOfVoice: string;
+  dosList: string;
+  dontsList: string;
+  targetAudience?: string;
+  guidelinesUrl?: string;
+  competitorLinks?: string;
+  updatedAt: string;
+}
+
+export interface ShootChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export type ShootStage = 'planned' | 'shot' | 'editing' | 'delivered';
+
+export interface ShootPlanRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  title: string;
+  shootDate: string; // YYYY-MM-DD
+  shootTime?: string; // HH:mm
+  location: string;
+  stage: ShootStage;
+  shotList: ShootChecklistItem[];
+  equipmentList: ShootChecklistItem[];
+  rawFilesUrl?: string;
+  finalFilesUrl?: string;
+  assignedNames?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface OnboardingChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+  ownerName?: string;
+  dueDate?: string;
+}
+
+export interface ClientOnboardingRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  startDate: string; // YYYY-MM-DD
+  kickoffDate?: string; // YYYY-MM-DD
+  items: OnboardingChecklistItem[];
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface ClientCompetitorCard {
+  id: string;
+  clientId: string;
+  clientName: string;
+  competitorName: string;
+  websiteUrl?: string;
+  socialHandle?: string;
+  strengths: string;
+  keyOffers: string;
+  latestCampaigns?: string;
+  updatedAt: string;
+}

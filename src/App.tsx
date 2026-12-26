@@ -49,6 +49,8 @@ import { NotificationPermissionBanner } from './components/common/NotificationPe
 import { MeetingAlarmModal } from './components/meetings/MeetingAlarmModal';
 import { LeadFollowUpAlarmModal } from './components/leads/LeadFollowUpAlarmModal';
 import { PublicClientPortalView } from './components/clients/PublicClientPortalView';
+import { CompanyPulseView } from './components/agency/CompanyPulseView';
+import { AgencyOperationsHubView } from './components/agency/AgencyOperationsHubView';
 import { ShieldAlert, ArrowLeft, UserCheck, KeyRound, LogIn, LogOut, BellRing, Sparkles } from 'lucide-react';
 
 interface ErrorBoundaryProps {
@@ -274,6 +276,7 @@ const AppContent: React.FC = () => {
     'mail',
     'chat',
     'social_media',
+    'agency_ops',
     'operations',
     'profile',
     ...(isSalesUser ? ['leads'] : []),
@@ -540,9 +543,10 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'leads' && isSalesUser && <LeadsView />}
               {effectiveTab === 'seo_daily_report' && isCurrentUserInSeoTeam && <SeoDailyExcelView />}
               {effectiveTab === 'social_media' && <SocialMediaHubView />}
+              {effectiveTab === 'agency_ops' && <AgencyOperationsHubView />}
               {effectiveTab === 'operations' && <OperationsSuiteView />}
               {effectiveTab === 'tasks' && <TasksView />}
-              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'social_media', 'operations', 'tasks', ...(isSalesUser ? ['leads'] : []), ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'renewals', 'meetings', 'calls', 'mail', 'chat', 'social_media', 'agency_ops', 'operations', 'tasks', ...(isSalesUser ? ['leads'] : []), ...(isCurrentUserInSeoTeam ? ['seo_daily_report'] : [])].includes(effectiveTab) && (
                 <WorkQueueView />
               )}
             </>
@@ -584,6 +588,8 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'sales_commissions' && <SalesCommissionView />}
               {effectiveTab === 'marketing_ideas' && <MarketingIdeasThoughtsView />}
               {effectiveTab === 'social_media' && <SocialMediaHubView />}
+              {effectiveTab === 'agency_ops' && <AgencyOperationsHubView />}
+              {effectiveTab === 'company_pulse' && <CompanyPulseView />}
               {effectiveTab === 'operations' && <OperationsSuiteView />}
 
               {/* Sub-views from Sales menu */}
@@ -596,7 +602,7 @@ const AppContent: React.FC = () => {
               {effectiveTab === 'campaigns' && <ReportsListView />}
 
               {/* Fallback for unlisted manager tabs */}
-              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'team_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'social_media', 'operations', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
+              {!['work_queue', 'profile', 'performance', 'company_rules', 'delays', 'marketing', 'renewals', 'suspended_contracts', 'host_migration', 'reports', 'seo_daily_report', 'team_daily_report', 'tasks', 'team', 'mail', 'chat', 'home', 'analytics', 'deals', 'leads', 'meetings', 'calls', 'projects', 'inventory', 'support', 'integrations', 'system_settings', 'payroll', 'salaries', 'finance', 'sales_commissions', 'marketing_ideas', 'social_media', 'agency_ops', 'company_pulse', 'operations', 'contacts', 'accounts', 'forecasts', 'documents', 'campaigns'].includes(effectiveTab) && (
                 <ReportsListView />
               )}
             </>

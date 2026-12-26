@@ -44,7 +44,8 @@ import {
   Award,
   ShieldCheck,
   FileSpreadsheet,
-  Sparkles
+  Sparkles,
+  Activity
 } from 'lucide-react';
 import { useCRM, isTaskAssignedToUser, isUserMentionedInTask } from '../context/CRMContext';
 import { useChat } from '../context/ChatContext';
@@ -414,6 +415,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                     </div>
                   </button>
 
+                  {/* 7b2. مركز العمليات والعملاء */}
+                  <button
+                    onClick={() => handleSelectTab('agency_ops')}
+                    className={`w-full text-right flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                      activeTab === 'agency_ops'
+                        ? 'bg-[#2563eb] text-white font-bold shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-[#24375a]/70'
+                    }`}
+                    title="الهوية، التصوير، السيو، فحص المواقع، والاستقبال"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Layers className="w-4 h-4 shrink-0 text-cyan-300" />
+                      {!isCollapsed && <span className="truncate">مركز العمليات والعملاء</span>}
+                    </div>
+                  </button>
+
                   {/* 7c. طلبات السُلف والإجازات للموظف */}
                   <button
                     onClick={() => handleSelectTab('operations')}
@@ -659,6 +676,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                 >
                   <Home className={`w-4 h-4 shrink-0 ${activeTab === 'home' ? 'text-white' : 'text-[#38bdf8]'}`} />
                   {!isCollapsed && <span>الرئيسية</span>}
+                </button>
+              )}
+
+              {matchesSearch('نبض الشركة') && (
+                <button
+                  onClick={() => handleSelectTab('company_pulse')}
+                  className={`w-full text-right flex items-center gap-3 px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                    activeTab === 'company_pulse'
+                      ? 'bg-[#2f4874] text-white font-bold'
+                      : 'text-[#e2e8f0] hover:bg-[#2b416a] hover:text-white'
+                  }`}
+                  title="شاشة نبض الشركة التنفيذية"
+                >
+                  <Activity className={`w-4 h-4 shrink-0 ${activeTab === 'company_pulse' ? 'text-white' : 'text-emerald-400'}`} />
+                  {!isCollapsed && <span>نبض الشركة</span>}
                 </button>
               )}
 
@@ -1182,6 +1214,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                   </button>
 
                   <button
+                    onClick={() => handleSelectTab('agency_ops')}
+                    className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'agency_ops' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
+                    }`}
+                    title="السيو والباك لينك، Launch QA، SSL والباك أب، Brand Kit، التصوير، صحة العملاء، الاستقبال والمنافسين"
+                  >
+                    <Layers className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'agency_ops' ? 'text-white' : 'text-cyan-300'}`} />
+                    {!isCollapsed && <span>مركز العمليات والعملاء</span>}
+                  </button>
+
+                  <button
                     onClick={() => handleSelectTab('marketing')}
                     className={`w-full text-right flex items-center gap-2.5 px-3 py-1.5 rounded text-xs transition-colors cursor-pointer ${
                       activeTab === 'marketing' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#cbd5e1] hover:text-white hover:bg-[#2b416a]/60'
@@ -1561,6 +1604,26 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile })
                   >
                     <Home className="w-4 h-4 text-[#38bdf8]" />
                     <span>الرئيسية</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleSelectTab('company_pulse')}
+                    className={`w-full text-right flex items-center gap-3 px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'company_pulse' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#e2e8f0] hover:bg-[#2b416a]'
+                    }`}
+                  >
+                    <Activity className="w-4 h-4 text-emerald-400" />
+                    <span>نبض الشركة</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleSelectTab('agency_ops')}
+                    className={`w-full text-right flex items-center gap-3 px-3 py-2 rounded text-xs transition-colors cursor-pointer ${
+                      activeTab === 'agency_ops' ? 'bg-[#2f4874] text-white font-bold' : 'text-[#e2e8f0] hover:bg-[#2b416a]'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4 text-cyan-300" />
+                    <span>مركز العمليات والعملاء</span>
                   </button>
 
                   <button

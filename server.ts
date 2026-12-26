@@ -701,6 +701,15 @@ async function startServer() {
         socialAdCampaigns: _hiddenSocialAdCampaigns,
         socialMonthlyMetrics: _hiddenSocialMonthlyMetrics,
         socialIdeasBank: _hiddenSocialIdeasBank,
+        seoKeywords: _hiddenSeoKeywords,
+        seoBacklinks: _hiddenSeoBacklinks,
+        seoMonthlySummaries: _hiddenSeoMonthlySummaries,
+        siteLaunchQa: _hiddenSiteLaunchQa,
+        siteSslBackups: _hiddenSiteSslBackups,
+        clientBrandKits: _hiddenClientBrandKits,
+        shootPlans: _hiddenShootPlans,
+        clientOnboardings: _hiddenClientOnboardings,
+        clientCompetitors: _hiddenClientCompetitors,
         ...safeData
       } = data || {};
       return res.json({ ...safeData, engine: 'node-express-sse', sseSupported: true });
@@ -3412,6 +3421,135 @@ async function startServer() {
     } catch (err) {
       console.error('Error enabling portal link:', err);
       return res.status(500).json({ error: 'تعذر إنشاء رابط موافقة العميل' });
+    }
+  });
+
+  // ============================================================================
+  // AGENCY OPERATIONS SUITE (SEO, Launch QA, SSL/Backups, Brand Kit, Shoots,
+  // Onboarding, Competitors, Client Health & Company Pulse)
+  // ============================================================================
+  const AGENCY_COLLECTION_MAP: Record<string, { key: string; managerOnly?: boolean }> = {
+    seo_keywords: { key: 'seoKeywords' },
+    seo_backlinks: { key: 'seoBacklinks' },
+    seo_summaries: { key: 'seoMonthlySummaries' },
+    launch_qa: { key: 'siteLaunchQa' },
+    ssl_backups: { key: 'siteSslBackups', managerOnly: true },
+    brand_kits: { key: 'clientBrandKits' },
+    shoot_plans: { key: 'shootPlans' },
+    onboardings: { key: 'clientOnboardings' },
+    competitors: { key: 'clientCompetitors' }
+  };
+
+  app.get('/api/agency', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      const isPrivileged = isManagerOrAdminActor(current.team, actorId);
+      return res.json({
+        seoKeywords: Array.isArray(current.seoKeywords) ? current.seoKeywords : [],
+        seoBacklinks: Array.isArray(current.seoBacklinks) ? current.seoBacklinks : [],
+        seoMonthlySummaries: Array.isArray(current.seoMonthlySummaries) ? current.seoMonthlySummaries : [],
+        siteLaunchQa: Array.isArray(current.siteLaunchQa) ? current.siteLaunchQa : [],
+        siteSslBackups: isPrivileged && Array.isArray(current.siteSslBackups) ? current.siteSslBackups : [],
+        clientBrandKits: Array.isArray(current.clientBrandKits) ? current.clientBrandKits : [],
+        shootPlans: Array.isArray(current.shootPlans) ? current.shootPlans : [],
+        clientOnboardings: Array.isArray(current.clientOnboardings) ? current.clientOnboardings : [],
+        clientCompetitors: Array.isArray(current.clientCompetitors) ? current.clientCompetitors : [],
+        posts: Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [],
+        canManageOps: isPrivileged,
+        updatedAt: current.updatedAt
+      });
+    } catch (err) {
+      console.error('Error reading agency operations data:', err);
+      return res.status(500).json({ error: 'تعذر تحميل بيانات مركز العمليات' });
+    }
+  });
+
+  // Strict Manager/Admin executive snapshot inputs for Company Pulse & Health Score
+  app.get('/api/agency/pulse', (req, res) => {
+    try {
+      const actorId = typeof req.query.actorId === 'string' ? req.query.actorId.trim() : '';
+      const current = readCurrentData();
+      if (!isManagerOrAdminActor(current.team, actorId)) {
+        return res.status(403).json({ error: 'شاشة نبض الشركة متاحة للمدير والأدمن فقط' });
+      }
+      return res.json({
+        clients: Array.isArray(current.clientRenewals) ? current.clientRenewals : [],
+        contracts: Array.isArray(current.clientFinancialContracts) ? current.clientFinancialContracts : [],
+        expenses: Array.isArray(current.companyExpenses) ? current.companyExpenses : [],
+        payrolls: Array.isArray(current.monthlyPayrolls) ? current.monthlyPayrolls : [],
+        tasks: Array.isArray(current.tasks) ? current.tasks : [],
+        team: Array.isArray(current.team) ? current.team : [],
+        posts: Array.isArray(current.clientContentCalendar) ? current.clientContentCalendar : [],
+        sslBackups: Array.isArray(current.siteSslBackups) ? current.siteSslBackups : [],
+        onboardings: Array.isArray(current.clientOnboardings) ? current.clientOnboardings : [],
+        updatedAt: current.updatedAt
+      });
+    } catch (err) {
+      console.error('Error reading company pulse data:', err);
+      return res.status(500).json({ error: 'تعذر تحميل بيانات نبض الشركة' });
+    }
+  });
+
+  // Generic validated CRUD endpoint for Agency Operations collections
+  app.post('/api/agency/item', (req, res) => {
+    try {
+      const { collection, action, id, item, actorId } = req.body || {};
+      const meta = AGENCY_COLLECTION_MAP[String(collection || '')];
+      if (!meta) {
+        return res.status(400).json({ error: 'نوع البيانات غير مدعوم' });
+      }
+      const current = readCurrentData();
+      if (meta.managerOnly && !isManagerOrAdminActor(current.team, String(actorId || ''))) {
+        return res.status(403).json({ error: 'صلاحية المدير أو الأدمن مطلوبة لهذا القسم' });
+      }
+
+      const list: any[] = Array.isArray(current[meta.key]) ? current[meta.key] : [];
+      const nowIso = new Date().toISOString();
+
+      if (action === 'delete') {
+        const targetId = String(id || '').trim();
+        if (!targetId) return res.status(400).json({ error: 'معرف السجل مطلوب' });
+        current[meta.key] = list.filter(x => x && x.id !== targetId);
+        current.tasksUpdatedAt = nowIso;
+        saveData(current);
+        broadcastLiveSync({ type: 'AGENCY_MUTATION', collection, updatedAt: current.updatedAt });
+        return res.json({ ok: true, items: current[meta.key] });
+      }
+
+      if (!item || typeof item !== 'object') {
+        return res.status(400).json({ error: 'بيانات السجل مطلوبة' });
+      }
+
+      const safeUrl = (v: unknown): string => sanitizeSocialMediaUrl(v);
+      const safeId = String(item.id || `${collection}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 100);
+      const existingIdx = list.findIndex(x => x && x.id === safeId);
+
+      // Sanitize common URL fields defensively
+      const cleaned: Record<string, any> = {
+        ...(existingIdx >= 0 ? list[existingIdx] : {}),
+        ...item,
+        id: safeId,
+        updatedAt: nowIso
+      };
+      for (const uField of ['targetUrl', 'backlinkUrl', 'siteUrl', 'guidelinesUrl', 'rawFilesUrl', 'finalFilesUrl', 'websiteUrl']) {
+        if (cleaned[uField] !== undefined) cleaned[uField] = safeUrl(cleaned[uField]);
+      }
+      if (Array.isArray(cleaned.logoUrls)) {
+        cleaned.logoUrls = cleaned.logoUrls.map((u: unknown) => safeUrl(u)).filter(Boolean).slice(0, 10);
+      }
+
+      if (existingIdx >= 0) list[existingIdx] = cleaned;
+      else list.unshift(cleaned);
+
+      current[meta.key] = list;
+      current.tasksUpdatedAt = nowIso;
+      saveData(current);
+      broadcastLiveSync({ type: 'AGENCY_MUTATION', collection, updatedAt: current.updatedAt });
+      return res.json({ ok: true, item: cleaned, items: list });
+    } catch (err) {
+      console.error('Error saving agency ops item:', err);
+      return res.status(500).json({ error: 'تعذر حفظ البيانات' });
     }
   });
 
