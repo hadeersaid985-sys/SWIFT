@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CRMProvider, useCRM } from './context/CRMContext';
 import { OperationsProvider } from './context/OperationsContext';
 import { getInstallmentAlerts } from './utils/swiftFinanceExtras';
@@ -203,10 +203,32 @@ const AppContent: React.FC = () => {
   const [showLoginView, setShowLoginView] = useState(checkIsLoginUrl);
   const [publicPortalToken, setPublicPortalToken] = useState<string | null>(getPublicPortalTokenFromUrl);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [isMobileHeaderHidden, setIsMobileHeaderHidden] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const lastScrollTopByElRef = useRef<WeakMap<EventTarget, number>>(new WeakMap());
+  const lastHeaderToggleTimeRef = useRef(0);
 
-  // Automatically close mobile menu when tab changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsMobileViewport(e.matches);
+      if (!e.matches) setIsMobileHeaderHidden(false);
+    };
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Automatically close mobile menu and reveal header when tab changes
   useEffect(() => {
     setIsMobileMenuOpen(false);
+    setIsMobileHeaderHidden(false);
+    lastScrollTopByElRef.current = new WeakMap();
+    lastHeaderToggleTimeRef.current = Date.now();
   }, [activeTab]);
 
   // Listen to browser navigation (/login URL)
@@ -270,6 +292,129 @@ const AppContent: React.FC = () => {
       setActiveTab('work_queue');
     }
   }, [isAuthenticated, isManager, activeTab, setActiveTab, isSalesUser, isCurrentUserInSeoTeam]);
+
+  // Smooth scroll-to-hide top header on mobile (captures scrolling in <main> and nested chat/task containers)
+  useEffect(() => {
+    const mainEl = mainRef.current;
+    if (!mainEl || !isAuthenticated || !isMobileViewport) {
+      setIsMobileHeaderHidden(false);
+      return;
+    }
+
+    const onScroll = (event: Event) => {
+      if (isMobileMenuOpen) {
+        setIsMobileHeaderHidden(false);
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (!target || !(target instanceof HTMLElement)) return;
+      if (target.closest('[role="dialog"]')) return;
+      // Ignore horizontal or non-scrollable containers
+      if (target.scrollHeight <= target.clientHeight + 24) return;
+
+      const currentTop = target.scrollTop;
+      const lastMap = lastScrollTopByElRef.current;
+      const prevTop = lastMap.has(target) ? lastMap.get(target)! : currentTop;
+      lastMap.set(target, currentTop);
+
+      // Ignore iOS negative top bounce
+      if (currentTop < 0) return;
+
+      // Always reveal header near the top of the scroll container
+      if (currentTop <= 16) {
+        setIsMobileHeaderHidden(prev => {
+          if (prev) lastHeaderToggleTimeRef.current = Date.now();
+          return false;
+        });
+        return;
+      }
+
+      // Ignore bottom rubber-band bounce to prevent flicker
+      if (currentTop + target.clientHeight >= target.scrollHeight - 8) return;
+
+      const delta = currentTop - prevTop;
+      if (Math.abs(delta) < 10) return;
+
+      const now = Date.now();
+      if (now - lastHeaderToggleTimeRef.current < 220) return;
+
+      if (delta > 0 && currentTop > 48) {
+        setIsMobileHeaderHidden(prev => {
+          if (!prev) {
+            lastHeaderToggleTimeRef.current = now;
+            return true;
+          }
+          return prev;
+        });
+      } else if (delta < 0) {
+        setIsMobileHeaderHidden(prev => {
+          if (prev) {
+            lastHeaderToggleTimeRef.current = now;
+            return false;
+          }
+          return prev;
+        });
+      }
+    };
+
+    mainEl.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    return () => {
+      mainEl.removeEventListener('scroll', onScroll, { capture: true });
+    };
+  }, [isAuthenticated, isMobileViewport, isMobileMenuOpen, effectiveTab]);
+
+  const renderTopAlertBanners = () => (
+    <>
+      {/* 4-Day Renewal Alert Proactive Notification Banner for Admin */}
+      {isManager && renewalsDueSoonCount > 0 && effectiveTab !== 'renewals' && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-3 sm:px-4 py-1.5 sm:py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 text-xs font-medium shrink-0 z-30">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="p-1 bg-amber-100 rounded text-amber-800 shrink-0">
+              <BellRing className="w-3.5 h-3.5" />
+            </span>
+            <span className="leading-snug">
+              تنبيه تجديد اشتراكات: يوجد <strong className="font-bold text-amber-950 underline">{renewalsDueSoonCount} اشتراكات</strong> موعد تجديدها مستحق خلال 4 أيام أو أقل.
+            </span>
+          </div>
+
+          <button
+            onClick={() => setActiveTab('renewals')}
+            className="bg-amber-800 hover:bg-amber-900 text-white px-3 py-1 rounded text-xs font-semibold transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+          >
+            متابعة التجديدات ←
+          </button>
+        </div>
+      )}
+
+      {/* Strict Admin-Only Proactive Installment Alerts Banner */}
+      {isStrictAdmin && installmentAlerts.all.length > 0 && effectiveTab !== 'finance' && (
+        <div className="bg-rose-600 text-white px-3 sm:px-5 py-1.5 sm:py-2 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 shadow-sm shrink-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span>🔔 تنبيه أقساط عملاء (للأدمن فقط):</span>
+            {installmentAlerts.overdue.length > 0 && (
+              <span className="bg-white/20 px-2 py-0.5 rounded-md">
+                {installmentAlerts.overdue.length} متأخر
+              </span>
+            )}
+            {installmentAlerts.dueSoon.length > 0 && (
+              <span className="bg-white/20 px-2 py-0.5 rounded-md">
+                {installmentAlerts.dueSoon.length} مستحق خلال 3 أيام
+              </span>
+            )}
+          </div>
+          <button
+            onClick={() => setActiveTab('finance')}
+            className="bg-white text-rose-700 hover:bg-rose-50 px-3 py-1 rounded text-xs font-black transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+          >
+            مراجعة الأقساط والتذكير ←
+          </button>
+        </div>
+      )}
+
+      {/* Notification Permission & Audio Chimes Banner for Mobile & PC */}
+      <NotificationPermissionBanner />
+    </>
+  );
 
   const handleLogout = () => {
     // Return directly to the main landing/home page (https://tazkoraio.com / /)
@@ -342,70 +487,44 @@ const AppContent: React.FC = () => {
       {/* Main View Area */}
       <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
 
-        {/* 4-Day Renewal Alert Proactive Notification Banner for Admin */}
-        {isManager && renewalsDueSoonCount > 0 && effectiveTab !== 'renewals' && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-medium shrink-0 z-30">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="p-1 bg-amber-100 rounded text-amber-800 shrink-0">
-                <BellRing className="w-3.5 h-3.5" />
-              </span>
-              <span className="leading-snug">
-                تنبيه تجديد اشتراكات: يوجد <strong className="font-bold text-amber-950 underline">{renewalsDueSoonCount} اشتراكات</strong> موعد تجديدها مستحق خلال 4 أيام أو أقل.
-              </span>
-            </div>
+        {/* Desktop Top Alert Banners (Stay above navbar on desktop; on mobile they scroll inside <main> and stay hidden on Chat) */}
+        {!isMobileViewport && renderTopAlertBanners()}
 
-            <button
-              onClick={() => setActiveTab('renewals')}
-              className="bg-amber-800 hover:bg-amber-900 text-white px-3 py-1 rounded text-xs font-semibold transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
-            >
-              متابعة التجديدات ←
-            </button>
-          </div>
-        )}
-
-        {/* Strict Admin-Only Proactive Installment Alerts Banner */}
-        {isStrictAdmin && installmentAlerts.all.length > 0 && effectiveTab !== 'finance' && (
-          <div className="bg-rose-600 text-white px-3 sm:px-5 py-2 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-sm shrink-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span>🔔 تنبيه أقساط عملاء (للأدمن فقط):</span>
-              {installmentAlerts.overdue.length > 0 && (
-                <span className="bg-white/20 px-2 py-0.5 rounded-md">
-                  {installmentAlerts.overdue.length} متأخر
-                </span>
-              )}
-              {installmentAlerts.dueSoon.length > 0 && (
-                <span className="bg-white/20 px-2 py-0.5 rounded-md">
-                  {installmentAlerts.dueSoon.length} مستحق خلال 3 أيام
-                </span>
-              )}
-            </div>
-            <button
-              onClick={() => setActiveTab('finance')}
-              className="bg-white text-rose-700 hover:bg-rose-50 px-3 py-1 rounded text-xs font-black transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
-            >
-              مراجعة الأقساط والتذكير ←
-            </button>
-          </div>
-        )}
-
-        {/* Notification Permission & Audio Chimes Banner for Mobile & PC */}
-        <NotificationPermissionBanner />
-
-        {/* Top Navbar */}
-        <TopNavbar
-          onOpenLoginModal={() => setIsLoginModalOpen(true)}
-          onLogout={handleLogout}
-          onToggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-        />
+        {/* Top Navbar (Smoothly hides on mobile scroll down so Chat and Tasks get full screen space) */}
+        <div
+          data-mobile-header-wrapper
+          data-hidden={isMobileViewport && isMobileHeaderHidden ? 'true' : 'false'}
+          className={`shrink-0 z-40 transition-all duration-300 ease-out will-change-transform md:transition-none md:max-h-none md:opacity-100 md:translate-y-0 md:pointer-events-auto md:overflow-visible ${
+            isMobileViewport && isMobileHeaderHidden
+              ? 'max-h-0 opacity-0 -translate-y-full pointer-events-none overflow-hidden'
+              : 'max-h-16 opacity-100 translate-y-0 overflow-visible'
+          }`}
+        >
+          <TopNavbar
+            onOpenLoginModal={() => setIsLoginModalOpen(true)}
+            onLogout={handleLogout}
+            onToggleMobileMenu={() => {
+              setIsMobileHeaderHidden(false);
+              setIsMobileMenuOpen(prev => !prev);
+            }}
+          />
+        </div>
 
         {/* Content Body */}
         <main
+          ref={mainRef}
           className={
             effectiveTab === 'chat'
               ? 'flex-1 min-h-0 flex flex-col overflow-hidden p-1.5 sm:p-3 pb-[4.5rem] md:pb-3'
               : 'flex-1 overflow-y-auto p-2.5 sm:p-5 pb-28 sm:pb-24 md:pb-5 scrollbar-thin'
           }
         >
+          {/* On mobile (non-Chat tabs), render alert banners inside the scrolling area so they never freeze over content */}
+          {isMobileViewport && effectiveTab !== 'chat' && (
+            <div className="-mx-2.5 -mt-2.5 mb-2.5 sm:-mx-5 sm:-mt-5 sm:mb-4 overflow-hidden">
+              {renderTopAlertBanners()}
+            </div>
+          )}
           {/* Employee only sees personal work queue, tasks, meetings, calls, mail, renewals, chat, and profile */}
           {!isManager ? (
             <>

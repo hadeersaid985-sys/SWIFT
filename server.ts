@@ -696,7 +696,7 @@ async function startServer() {
       const version = data.tasksUpdatedAt || data.updatedAt || '';
       const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
       if (since && version && since === version) {
-        return res.json({ unchanged: true, updatedAt: data.updatedAt, tasksUpdatedAt: version });
+        return res.json({ unchanged: true, engine: 'node-express-sse', sseSupported: true, updatedAt: data.updatedAt, tasksUpdatedAt: version });
       }
       return res.json({
         tasks: data.tasks || [],
@@ -708,6 +708,8 @@ async function startServer() {
         deletedLeadIds: data.deletedLeadIds || [],
         attendanceRecords: data.attendanceRecords || [],
         meetings: data.meetings || [],
+        engine: 'node-express-sse',
+        sseSupported: true,
         updatedAt: data.updatedAt,
         tasksUpdatedAt: version
       });
@@ -723,10 +725,12 @@ async function startServer() {
       const version = data.attendanceUpdatedAt || data.updatedAt || '';
       const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
       if (since && version && since === version) {
-        return res.json({ unchanged: true, updatedAt: data.updatedAt, attendanceUpdatedAt: version });
+        return res.json({ unchanged: true, engine: 'node-express-sse', sseSupported: true, updatedAt: data.updatedAt, attendanceUpdatedAt: version });
       }
       return res.json({
         attendanceRecords: data.attendanceRecords || [],
+        engine: 'node-express-sse',
+        sseSupported: true,
         updatedAt: data.updatedAt,
         attendanceUpdatedAt: version
       });
@@ -862,12 +866,14 @@ async function startServer() {
         return res.status(400).json({ error: 'renewal or clientRenewals array required' });
       }
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Client renewal synced: ${renewal?.clientName || 'list updated'}`);
 
       broadcastLiveSync({
         type: 'RENEWAL_MUTATION',
         clientRenewals: current.clientRenewals,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -891,11 +897,13 @@ async function startServer() {
 
       const current = readCurrentData();
       current.clientRenewals = (current.clientRenewals || []).filter((r: any) => r.id !== targetId);
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'RENEWAL_MUTATION',
         clientRenewals: current.clientRenewals,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -961,6 +969,7 @@ async function startServer() {
         current.activities = [activity, ...(current.activities || [])].slice(0, 100);
       }
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Lead synced immediately: "${lead?.name || 'list'}" (${lead?.company || ''}) across all screens`);
 
@@ -970,6 +979,7 @@ async function startServer() {
         leads: current.leads,
         deletedLeadIds: current.deletedLeadIds,
         notifications: current.notifications,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1000,6 +1010,7 @@ async function startServer() {
       ]);
       current.deletedLeadIds = Array.from(delLeadSet);
       current.leads = (current.leads || []).filter((l: any) => !delLeadSet.has(l.id));
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
@@ -1007,6 +1018,7 @@ async function startServer() {
         deletedLeadId: targetId,
         deletedLeadIds: current.deletedLeadIds,
         leads: current.leads,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1028,6 +1040,7 @@ async function startServer() {
       ]);
       current.deletedLeadIds = Array.from(delLeadSet);
       current.leads = (current.leads || []).filter((l: any) => !delLeadSet.has(l.id));
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
@@ -1035,6 +1048,7 @@ async function startServer() {
         deletedLeadId: targetId,
         deletedLeadIds: current.deletedLeadIds,
         leads: current.leads,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1087,6 +1101,7 @@ async function startServer() {
         current.notifications = Array.from(notifMap.values()).slice(0, 150);
       }
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Meeting synced immediately: "${meeting?.title || 'list'}" across all screens`);
 
@@ -1095,6 +1110,7 @@ async function startServer() {
         meeting: meeting || list[0],
         meetings: current.meetings,
         notifications: current.notifications,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1119,12 +1135,14 @@ async function startServer() {
 
       const current = readCurrentData();
       current.meetings = (current.meetings || []).filter((m: any) => m.id !== targetId);
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'MEETING_MUTATION',
         deletedMeetingId: targetId,
         meetings: current.meetings,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1141,12 +1159,14 @@ async function startServer() {
 
       const current = readCurrentData();
       current.meetings = (current.meetings || []).filter((m: any) => m.id !== targetId);
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
 
       broadcastLiveSync({
         type: 'MEETING_MUTATION',
         deletedMeetingId: targetId,
         meetings: current.meetings,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1177,6 +1197,7 @@ async function startServer() {
         }));
       }
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Marketing card permanently deleted: ${cardId}`);
 
@@ -1184,6 +1205,7 @@ async function startServer() {
         type: 'MARKETING_MUTATION',
         deletedMarketingCardIds: current.deletedMarketingCardIds,
         marketingBoards: current.marketingBoards,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1221,6 +1243,7 @@ async function startServer() {
         });
       }
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Marketing list permanently deleted: ${listId}`);
 
@@ -1229,6 +1252,7 @@ async function startServer() {
         deletedMarketingListIds: current.deletedMarketingListIds,
         deletedMarketingCardIds: current.deletedMarketingCardIds,
         marketingBoards: current.marketingBoards,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -1261,6 +1285,7 @@ async function startServer() {
       }
       current.deletedTeamMemberIds = Array.from(deletedSet);
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       console.log(`[SWIFTMYND] Team member permanently deleted: ${memberId}`);
 
@@ -1268,6 +1293,7 @@ async function startServer() {
         type: 'TEAM_MUTATION',
         team: current.team,
         deletedTeamMemberIds: current.deletedTeamMemberIds,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -2283,6 +2309,7 @@ async function startServer() {
           });
         }
 
+        current.tasksUpdatedAt = new Date().toISOString();
         saveData(current);
         console.log(`[SWIFTMYND] Profile updated permanently for: ${updatedMember.name} (${updatedMember.id})`);
 
@@ -2290,6 +2317,7 @@ async function startServer() {
           type: 'TEAM_MUTATION',
           team: current.team,
           tasks: current.tasks,
+          tasksUpdatedAt: current.tasksUpdatedAt,
           updatedAt: current.updatedAt
         });
 
@@ -2352,12 +2380,14 @@ async function startServer() {
       }
       current.seoDailyEntries = entries;
 
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       broadcastLiveSync({
         type: 'SEO_REPORT_MUTATION',
         seoTeamMemberIds: current.seoTeamMemberIds,
         seoExcelTemplate: current.seoExcelTemplate,
         seoDailyEntries: current.seoDailyEntries,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
 
@@ -2972,6 +3002,7 @@ async function startServer() {
       if (Array.isArray(kpiBonusTargets)) {
         current.kpiBonusTargets = kpiBonusTargets;
       }
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       broadcastLiveSync({
         type: 'FINANCE_MUTATION',
@@ -2981,6 +3012,7 @@ async function startServer() {
         recurringObligations: current.recurringObligations,
         financialAccounts: current.financialAccounts,
         kpiBonusTargets: current.kpiBonusTargets,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
       return res.json({
@@ -3018,11 +3050,13 @@ async function startServer() {
         ...(joinedDate ? { joinedDate: String(joinedDate) } : {})
       };
       current.team = sanitizeTeam(teamList);
+      current.tasksUpdatedAt = new Date().toISOString();
       saveData(current);
       broadcastLiveSync({
         type: 'TEAM_MUTATION',
         team: current.team,
         deletedTeamMemberIds: current.deletedTeamMemberIds,
+        tasksUpdatedAt: current.tasksUpdatedAt,
         updatedAt: current.updatedAt
       });
       return res.json({ success: true, member: current.team[idx], updatedAt: current.updatedAt });

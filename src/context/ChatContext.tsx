@@ -4,7 +4,8 @@ import {
   isSseSupported,
   setSseSupported,
   subscribeSseSupported,
-  detectEngineFromPayload
+  detectEngineFromPayload,
+  isExternalApiConfigured
 } from '../utils/apiConfig';
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ChatMessage, ChatChannel, ChatAttachment } from '../types/crm';
@@ -695,6 +696,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let eventSource: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let rapidErrorCount = 0;
+    let reconnectAttempt = 0;
+    let hasConnectedOnce = false;
     let sseOpenedAt = 0;
     let confirmedSse = false;
 
@@ -731,8 +734,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return;
             }
             if (payload.type === 'CONNECTED') {
+              const wasReconnect = hasConnectedOnce;
+              hasConnectedOnce = true;
               confirmedSse = true;
               rapidErrorCount = 0;
+              reconnectAttempt = 0;
+              if (wasReconnect) {
+                void flushPendingOutbox();
+                void fetchServerChat(false, true);
+              }
               return;
             }
 
@@ -874,7 +884,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             es.close();
           } catch {}
           eventSource = null;
-          if (!confirmedSse && elapsed < 2500) {
+          if (isExternalApiConfigured() && !confirmedSse && elapsed < 2500) {
             rapidErrorCount += 1;
             if (rapidErrorCount >= 2) {
               setSseSupported(false);
@@ -883,13 +893,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           if (!isSseSupported()) return;
           if (!reconnectTimer) {
+            const backoffDelays = [2000, 4000, 8000, 15000];
+            const delay = backoffDelays[Math.min(reconnectAttempt, backoffDelays.length - 1)];
+            reconnectAttempt += 1;
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
               if (!disposed && isSseSupported()) {
                 connectSSE();
                 void fetchServerChat(false, false);
               }
-            }, 3500);
+            }, delay);
           }
         };
       } catch (e) {

@@ -70,49 +70,59 @@ export const NotificationPermissionBanner: React.FC = () => {
     localStorage.setItem('swiftmynd_notif_banner_dismissed', String(Date.now() + 24 * 3600 * 1000));
   };
 
-  if (isDismissed && permission === 'granted') return null;
+  if (isDismissed) return null;
 
   return (
     <div
       dir="rtl"
-      className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-indigo-500/30 px-3 py-2 sm:px-4 sm:py-2.5 text-xs shadow-md transition-all"
+      className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-indigo-500/30 px-2.5 py-1.5 sm:px-4 sm:py-2.5 text-xs shadow-md transition-all"
     >
-      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2.5">
+      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-1.5 sm:gap-2.5">
         {/* Left / Info */}
-        <div className="flex items-center gap-2.5 w-full md:w-auto">
-          <div className="p-2 bg-indigo-600/30 text-indigo-400 rounded-xl border border-indigo-500/40 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto">
+          <div className="p-1.5 sm:p-2 bg-indigo-600/30 text-indigo-400 rounded-xl border border-indigo-500/40 shrink-0">
             {permission === 'granted' ? (
-              <BellRing className="w-4 h-4 text-emerald-400 animate-pulse" />
+              <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 animate-pulse" />
             ) : (
-              <Bell className="w-4 h-4 text-amber-400" />
+              <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
             )}
           </div>
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-sm sm:text-xs text-white flex items-center gap-1.5">
-                <span>تنبيهات سويفت مايند بالصوت والمكتوب (موبايل وكمبيوتر)</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-extrabold text-[11px] sm:text-xs text-white flex items-center gap-1.5 min-w-0">
+                <span className="truncate">تنبيهات سويفت مايند بالصوت والمكتوب</span>
                 {permission === 'granted' && (
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-2 py-0.2 rounded-full font-bold inline-flex items-center gap-1">
+                  <span className="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-2 py-0.2 rounded-full font-bold inline-flex items-center gap-1 shrink-0">
                     <CheckCircle className="w-3 h-3" /> مفعلة كـ App
                   </span>
                 )}
               </span>
             </div>
-            <p className="text-[11px] text-slate-300 leading-relaxed mt-0.5">
+            <p className="hidden sm:block text-[11px] text-slate-300 leading-relaxed mt-0.5">
               تصلك تنبيهات صوتية ومكتوبة فورية عند إضافة مهمة جديدة، أو الإشارة إليك بمنشن، أو وصول رسالة شات.
             </p>
           </div>
+          {/* Quick close button on mobile right beside title */}
+          <button
+            type="button"
+            onClick={handleDismiss}
+            className="md:hidden p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
+            aria-label="إخفاء الشريط"
+            title="إخفاء الشريط"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Right / Controls & Test Buttons */}
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full md:w-auto justify-between sm:justify-end">
           {permission !== 'granted' ? (
             <button
               onClick={handleEnableNotifications}
-              className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-sm active:scale-95 cursor-pointer transition-all text-xs"
+              className="px-2.5 sm:px-3.5 py-1 sm:py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-sm active:scale-95 cursor-pointer transition-all text-[11px] sm:text-xs"
             >
               <BellRing className="w-3.5 h-3.5" />
-              <span>تفعيل الإشعارات بالصوت 🔔</span>
+              <span>تفعيل الإشعارات</span>
             </button>
           ) : null}
 
@@ -165,11 +175,11 @@ export const NotificationPermissionBanner: React.FC = () => {
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
 
-          {/* Close Banner */}
+          {/* Close Banner (Desktop) */}
           <button
             type="button"
             onClick={handleDismiss}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+            className="hidden md:inline-flex p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
             title="إخفاء الشريط"
           >
             <X className="w-4 h-4" />

@@ -4,7 +4,8 @@ import {
   isSseSupported,
   setSseSupported,
   subscribeSseSupported,
-  detectEngineFromPayload
+  detectEngineFromPayload,
+  isExternalApiConfigured
 } from '../utils/apiConfig';
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
@@ -7103,6 +7104,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   sseCurrentUserRef.current = currentUser;
   const sseIsManagerRef = useRef(isManager);
   sseIsManagerRef.current = isManager;
+  const refreshFullServerDataRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
+  const isRefreshingFullDataRef = useRef(false);
 
   // Real-time zero-latency sync via Server-Sent Events (SSE) with automatic mobile wake-up reconnect
   useEffect(() => {
@@ -7111,6 +7114,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     let rapidErrorCount = 0;
+    let reconnectAttempt = 0;
+    let hasConnectedOnce = false;
     let sseOpenedAt = 0;
     let confirmedSse = false;
 
@@ -7147,8 +7152,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return;
             }
             if (payload.type === 'CONNECTED') {
+              const wasReconnect = hasConnectedOnce;
+              hasConnectedOnce = true;
               confirmedSse = true;
               rapidErrorCount = 0;
+              reconnectAttempt = 0;
+              if (wasReconnect) {
+                void refreshFullServerDataRef.current?.(true);
+              }
               return;
             }
             const activeUser = sseCurrentUserRef.current;
@@ -7526,7 +7537,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             es.close();
           } catch {}
           eventSource = null;
-          if (!confirmedSse && elapsed < 2500) {
+          // Only trip the permanent SSE circuit-breaker on external APIs (e.g. Hostinger PHP)
+          // where SSE isn't supported; on the Node Express server, mobile Wi-Fi <-> 4G drops
+          // should always recover with capped exponential backoff.
+          if (isExternalApiConfigured() && !confirmedSse && elapsed < 2500) {
             rapidErrorCount += 1;
             if (rapidErrorCount >= 2) {
               setSseSupported(false);
@@ -7535,13 +7549,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (!isSseSupported()) return;
           if (!reconnectTimer) {
+            const backoffDelays = [2000, 4000, 8000, 15000];
+            const delay = backoffDelays[Math.min(reconnectAttempt, backoffDelays.length - 1)];
+            reconnectAttempt += 1;
             reconnectTimer = setTimeout(() => {
               reconnectTimer = null;
               if (!disposed && isSseSupported()) {
                 connectSSE();
                 void flushPendingAttendanceOutbox();
+                void flushPendingTasksOutbox();
               }
-            }, 3500);
+            }, delay);
           }
         };
       } catch {}
@@ -7586,7 +7604,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Synchronize state with server /api/data for multi-user / multi-device access (with anti-cache)
   useEffect(() => {
     let isMounted = true;
-    const fetchInitialData = async () => {
+    const fetchInitialData = async (isBackgroundRefresh = false) => {
+      if (isRefreshingFullDataRef.current) return;
+      // Skip overwriting active local edits during background wake/reconnect refreshes
+      if (isBackgroundRefresh && Date.now() - lastLocalMutationTimeRef.current < 1500) return;
+      isRefreshingFullDataRef.current = true;
       try {
         const res = await fetch(apiUrl('/api/data?_t=' + Date.now()), {
           cache: 'no-store'
@@ -7602,6 +7624,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setServerSyncActive(false);
             return;
           }
+          if (isBackgroundRefresh && Date.now() - lastLocalMutationTimeRef.current < 1500) return;
 
           detectEngineFromPayload(serverData);
           setServerSyncActive(true);
@@ -7774,12 +7797,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } catch (err) {
         setServerSyncActive(false);
+      } finally {
+        isRefreshingFullDataRef.current = false;
       }
     };
 
-    fetchInitialData();
+    refreshFullServerDataRef.current = (force = false) => fetchInitialData(Boolean(force));
+    fetchInitialData(false);
     return () => {
       isMounted = false;
+      refreshFullServerDataRef.current = null;
     };
   }, []);
 
@@ -8036,7 +8063,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void fetchFreshTasks(forceFull);
     };
 
-    const handleWakeSync = () => runSyncTick(true);
+    const handleWakeSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      runSyncTick(true);
+      void refreshFullServerDataRef.current?.(true);
+    };
 
     // Run immediately on component mount
     runSyncTick(true);
