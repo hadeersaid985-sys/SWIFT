@@ -59,7 +59,7 @@ export const MailView: React.FC = () => {
     }
 
     if (activeFolder === 'starred') {
-      if (!email.isStarred) return false;
+      if (!email.isStarred || email.folder === 'trash') return false;
     } else {
       if (email.folder !== activeFolder) return false;
     }
@@ -78,7 +78,7 @@ export const MailView: React.FC = () => {
     return true;
   });
 
-  const selectedEmail = emails.find(e => e.id === selectedEmailId) || filteredEmails[0] || null;
+  const selectedEmail = filteredEmails.find(e => e.id === selectedEmailId) || filteredEmails[0] || null;
 
   // Handle click on email row
   const handleSelectEmail = (email: EmailMessage) => {
@@ -218,7 +218,7 @@ export const MailView: React.FC = () => {
                   <span>المميزة بنجمة</span>
                 </div>
                 <span className="text-[10px] text-slate-400">
-                  {emails.filter(e => e.isStarred).length}
+                  {emails.filter(e => e.isStarred && e.folder !== 'trash').length}
                 </span>
               </button>
 
@@ -528,6 +528,7 @@ export const MailView: React.FC = () => {
                         onClick={() => {
                           if (window.confirm('هل تريد نقل هذه الرسالة لسلة المهملات؟')) {
                             deleteEmail(selectedEmail.id);
+                            setSelectedEmailId(null);
                           }
                         }}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-50 cursor-pointer"

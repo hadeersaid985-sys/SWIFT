@@ -1673,8 +1673,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (Array.isArray(parsed)) return parsed;
       }
     } catch {}
-    return INITIAL_EMAILS;
+    return [];
   });
+  const emailsRef = useRef<EmailMessage[]>(emails);
+  const lastEmailMutationTimeRef = useRef<number>(0);
+  useEffect(() => {
+    emailsRef.current = emails;
+  }, [emails]);
 
   const [deletedLeadIds, setDeletedLeadIds] = useState<string[]>(() => {
     try {
@@ -5949,7 +5954,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return team.find(m => m.id === id);
   };
 
-  // Email Actions
+  // Email Actions (persisted immediately to backend so send/delete/trash survive refresh)
+  const applyAndPersistEmails = (updater: (prev: EmailMessage[]) => EmailMessage[]) => {
+    const nextEmails = updater(emailsRef.current);
+    emailsRef.current = nextEmails;
+    lastEmailMutationTimeRef.current = Date.now();
+    lastLocalMutationTimeRef.current = Date.now();
+    setEmails(nextEmails);
+    safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}emails`, JSON.stringify(nextEmails));
+    void fetch(apiUrl('/api/data'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emails: nextEmails })
+    }).catch(() => {});
+    return nextEmails;
+  };
+
   const sendEmail = (emailData: Omit<EmailMessage, 'id' | 'date' | 'time' | 'folder' | 'isRead' | 'isStarred'>) => {
     const now = new Date();
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
@@ -5965,8 +5985,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isStarred: false
     };
 
-    // If sent to one of the internal team members, also create an inbox copy for them
-    setEmails(prev => [newEmail, ...prev]);
+    applyAndPersistEmails(prev => [newEmail, ...prev]);
     logActivity('email', 'تم إرسال بريد إلكتروني', emailData.subject);
 
     setNotifications(prev => [
@@ -5984,31 +6003,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markEmailAsRead = (id: string, isRead = true) => {
-    setEmails(prev => prev.map(m => (m.id === id ? { ...m, isRead } : m)));
+    applyAndPersistEmails(prev => prev.map(m => (m.id === id ? { ...m, isRead } : m)));
   };
 
   const toggleStarEmail = (id: string) => {
-    setEmails(prev => prev.map(m => (m.id === id ? { ...m, isStarred: !m.isStarred } : m)));
+    applyAndPersistEmails(prev => prev.map(m => (m.id === id ? { ...m, isStarred: !m.isStarred } : m)));
   };
 
   const deleteEmail = (id: string) => {
-    setEmails(prev => prev.map(m => (m.id === id ? { ...m, folder: 'trash' } : m)));
+    applyAndPersistEmails(prev => prev.map(m => (m.id === id ? { ...m, folder: 'trash' } : m)));
     logActivity('email', 'نقل رسالة لسلة المهملات', 'تم نقل الرسالة لسلة المهملات');
   };
 
   const emptyTrash = () => {
-    const count = emails.filter(m => m.folder === 'trash').length;
-    setEmails(prev => prev.filter(m => m.folder !== 'trash'));
+    const count = emailsRef.current.filter(m => m.folder === 'trash').length;
+    applyAndPersistEmails(prev => prev.filter(m => m.folder !== 'trash'));
     logActivity('email', 'تفريغ سلة المهملات بالكامل', `تم حذف ${count} رسالة نهائياً من سلة المهملات`);
   };
 
   const restoreEmailFromTrash = (id: string) => {
-    setEmails(prev => prev.map(m => (m.id === id ? { ...m, folder: 'inbox' } : m)));
+    applyAndPersistEmails(prev => prev.map(m => (m.id === id ? { ...m, folder: 'inbox' } : m)));
     logActivity('email', 'استعادة رسالة من سلة المهملات', 'تمت استعادة الرسالة إلى البريد الوارد');
   };
 
   const permanentlyDeleteEmail = (id: string) => {
-    setEmails(prev => prev.filter(m => m.id !== id));
+    applyAndPersistEmails(prev => prev.filter(m => m.id !== id));
     logActivity('email', 'حذف نهائي للرسالة', 'تم الحذف النهائي للرسالة');
   };
 
@@ -7521,6 +7540,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               safeStorage.setItem('swiftmynd_financial_accounts', JSON.stringify(payload.financialAccounts));
             }
           }
+          if ((payload.type === 'EMAIL_MUTATION' || payload.type === 'FULL_SYNC') && Array.isArray(payload.emails)) {
+            if (Date.now() - lastEmailMutationTimeRef.current > 1500) {
+              emailsRef.current = payload.emails;
+              setEmails(payload.emails);
+              safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}emails`, JSON.stringify(payload.emails));
+            }
+          }
           if (payload.type === 'AUDIT_LOG_MUTATION' && isStrictAdminUser(currentUser)) {
             if (Array.isArray(payload.adminAuditLogs)) {
               setAdminAuditLogs(payload.adminAuditLogs);
@@ -7698,8 +7724,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (Array.isArray(serverData.activities) && serverData.activities.length > 0) {
             setActivities(serverData.activities);
           }
-          if (Array.isArray(serverData.emails) && serverData.emails.length > 0) {
+          if (Array.isArray(serverData.emails) && Date.now() - lastEmailMutationTimeRef.current > 3000) {
+            emailsRef.current = serverData.emails;
             setEmails(serverData.emails);
+            safeStorage.setItem(`${LOCAL_STORAGE_PREFIX}emails`, JSON.stringify(serverData.emails));
           }
           if (Array.isArray(serverData.meetings) && serverData.meetings.length > 0) {
             setMeetings(prev => {

@@ -3879,6 +3879,7 @@ async function startServer() {
         deletedLeadIds: Array.from(delLeadSet),
         attendanceRecords: mergedAttendance,
         meetings: mergedMeetings,
+        emails: Array.isArray(merged.emails) ? merged.emails : [],
         seoTeamMemberIds: mergedSeoTeamIds,
         seoExcelTemplate: mergedSeoTemplate,
         seoDailyEntries: mergedSeoDailyEntries,
