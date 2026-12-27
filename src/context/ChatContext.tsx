@@ -34,7 +34,13 @@ import {
   reconcileOutboxAfterFlush,
   pruneDeletedChatState
 } from '../utils/chatSecurity';
-import { triggerUniversalNotification, playAudioNotification } from '../utils/notificationSystem';
+import {
+  triggerUniversalNotification,
+  playChatIncomingSound,
+  isSoundNotificationEnabled,
+  setSoundNotificationEnabled,
+  SOUND_SETTING_CHANGED_EVENT
+} from '../utils/notificationSystem';
 import { useCRM } from './CRMContext';
 
 interface SendMessagePayload {
@@ -119,7 +125,6 @@ const CHAT_OUTBOX_STORAGE_KEY = 'swiftmynd_team_chat_outbox_v1';
 const CHAT_READ_ACKS_STORAGE_KEY = 'swiftmynd_team_chat_read_acks_v1';
 const CHAT_DELETED_MSGS_STORAGE_KEY = 'swiftmynd_team_chat_deleted_msgs_v1';
 const CHAT_DELETED_CHS_STORAGE_KEY = 'swiftmynd_team_chat_deleted_chs_v1';
-const SOUND_STORAGE_KEY = 'swiftmynd_chat_sound_enabled';
 const READ_TARGETS_PREFIX = 'swiftmynd_chat_read_targets_';
 
 const DEMO_MSG_IDS = new Set([
@@ -139,7 +144,7 @@ const isDemoMessage = (id: string) =>
   (id.startsWith('dm-') && id.length <= 8);
 
 const playTone = () => {
-  playAudioNotification('chat');
+  playChatIncomingSound('sent_pop');
 };
 
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -311,22 +316,26 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     prevUserIdRef.current = nextUserId;
   }, [currentUser?.id]);
 
-  // Sound preference
-  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(SOUND_STORAGE_KEY);
-      return saved !== null ? saved === 'true' : true;
-    } catch {
-      return true;
-    }
-  });
+  // Sound preference (unified with global notificationSystem so TopNavbar, banner & Chat stay in sync)
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundNotificationEnabled());
 
-  const setSoundEnabled = (val: boolean) => {
+  useEffect(() => {
+    const syncSound = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setSoundEnabledState(detail.enabled);
+      } else {
+        setSoundEnabledState(isSoundNotificationEnabled());
+      }
+    };
+    window.addEventListener(SOUND_SETTING_CHANGED_EVENT, syncSound);
+    return () => window.removeEventListener(SOUND_SETTING_CHANGED_EVENT, syncSound);
+  }, []);
+
+  const setSoundEnabled = useCallback((val: boolean) => {
     setSoundEnabledState(val);
-    try {
-      localStorage.setItem(SOUND_STORAGE_KEY, String(val));
-    } catch {}
-  };
+    setSoundNotificationEnabled(val);
+  }, []);
 
   // Persisted read message target timestamps per user
   const [readTargets, setReadTargets] = useState<Record<string, number>>({});
@@ -400,14 +409,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (!isDirectToMe && !isVisibleChannel) return;
 
-    // If user is currently looking at this exact chat tab & conversation, don't pop a loud toast
+    // If user is currently looking at this exact chat tab & conversation, still play a crisp incoming pop like WhatsApp (without spamming toast)
     const isViewingSameChat =
       activeTabRef.current === 'chat' &&
       typeof document !== 'undefined' &&
       !document.hidden &&
       ((incoming.channelId && activeChatRef.current.type === 'channel' && activeChatRef.current.id === incoming.channelId) ||
         (!incoming.channelId && activeChatRef.current.type === 'dm' && isSameUserId(activeChatRef.current.id, incoming.senderId)));
-    if (isViewingSameChat) return;
+    if (isViewingSameChat) {
+      playChatIncomingSound('subtle_pop');
+      return;
+    }
 
     const isMentioned = Boolean(
       (incoming.text && activeUser.name && incoming.text.includes(`@${activeUser.name}`)) ||

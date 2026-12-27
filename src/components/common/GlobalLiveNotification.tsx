@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { MessageSquare, CheckSquare, X, ArrowLeft, BellRing, AtSign } from 'lucide-react';
+import { MessageSquare, CheckSquare, X, ArrowLeft, BellRing, AtSign, Volume2 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import { useChat } from '../../context/ChatContext';
 import { ChatMessage, Task } from '../../types/crm';
 import {
   playAudioNotification,
-  triggerUniversalNotification,
+  playChatIncomingSound,
+  unlockAudioAutoplay,
   NotificationKind,
   NotificationPayload,
   sanitizeNotificationMessageForEmployee,
@@ -52,10 +53,11 @@ export const GlobalLiveNotification: React.FC = () => {
 
     setToasts(prev => [newToast, ...prev].slice(0, 3)); // Max 3 visible at once
 
-    // Auto dismiss after 8 seconds
+    // Keep chat & mention alerts visible longer (15s) so the team never misses incoming messages
+    const dismissMs = toast.type === 'chat' || toast.type === 'mention' ? 15000 : 8000;
     timeoutsRef.current[id] = setTimeout(() => {
       removeToast(id);
-    }, 8000);
+    }, dismissMs);
   }, [removeToast]);
 
   // Listen to window custom events
@@ -159,8 +161,11 @@ export const GlobalLiveNotification: React.FC = () => {
   return (
     <div
       dir="rtl"
-      className="fixed top-20 left-4 z-[9999] flex flex-col gap-2.5 max-w-sm w-full pointer-events-auto sm:max-w-md transition-all duration-300"
-      style={{ filter: 'drop-shadow(0 15px 30px rgba(0,0,0,0.35))' }}
+      role="status"
+      aria-live="assertive"
+      data-testid="global-live-notifications"
+      className="fixed bottom-[4.75rem] md:bottom-24 left-2 right-2 sm:right-auto sm:left-5 z-[9999] flex flex-col-reverse gap-2.5 sm:max-w-md sm:w-full pointer-events-auto transition-all duration-300"
+      style={{ filter: 'drop-shadow(0 15px 30px rgba(0,0,0,0.4))' }}
     >
       {toasts.map(toast => {
         const isChat = toast.type === 'chat';
@@ -193,6 +198,7 @@ export const GlobalLiveNotification: React.FC = () => {
         return (
           <div
             key={toast.id}
+            role="alert"
             className={`relative overflow-hidden rounded-2xl border p-4 shadow-2xl transition-all duration-300 transform translate-y-0 backdrop-blur-xl bg-slate-900/95 text-white ${borderColor}`}
           >
             {/* Top gradient accent line */}
@@ -281,7 +287,23 @@ export const GlobalLiveNotification: React.FC = () => {
                   </button>
 
                   <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioAutoplay();
+                      if (isChat) playChatIncomingSound('incoming_loud', { force: true });
+                      else playAudioNotification(toast.type, { force: true });
+                    }}
+                    aria-label="إعادة تشغيل صوت التنبيه"
+                    title="إعادة تشغيل صوت التنبيه العالي"
+                    className="p-1.5 text-emerald-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => removeToast(toast.id)}
+                    aria-label="إغلاق التنبيه"
                     className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                     title="إغلاق"
                   >

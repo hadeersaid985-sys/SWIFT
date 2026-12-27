@@ -4,9 +4,11 @@ import {
   requestNotificationPermission,
   getNotificationPermissionStatus,
   playAudioNotification,
+  playChatIncomingSound,
   triggerUniversalNotification,
   isSoundNotificationEnabled,
   setSoundNotificationEnabled,
+  SOUND_SETTING_CHANGED_EVENT,
   unlockAudioAutoplay
 } from '../../utils/notificationSystem';
 
@@ -23,6 +25,16 @@ export const NotificationPermissionBanner: React.FC = () => {
     if (dismissedUntil && Number(dismissedUntil) > Date.now()) {
       setIsDismissed(true);
     }
+    const handleSoundChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setSoundEnabled(detail.enabled);
+      } else {
+        setSoundEnabled(isSoundNotificationEnabled());
+      }
+    };
+    window.addEventListener(SOUND_SETTING_CHANGED_EVENT, handleSoundChange);
+    return () => window.removeEventListener(SOUND_SETTING_CHANGED_EVENT, handleSoundChange);
   }, []);
 
   const handleEnableNotifications = async () => {
@@ -44,14 +56,18 @@ export const NotificationPermissionBanner: React.FC = () => {
 
   const handleTestSound = (kind: 'task' | 'mention' | 'chat') => {
     unlockAudioAutoplay();
-    playAudioNotification(kind);
+    if (kind === 'chat') {
+      playChatIncomingSound('incoming_loud', { force: true });
+    } else {
+      playAudioNotification(kind, { force: true });
+    }
     setTestedKind(kind);
     setTimeout(() => setTestedKind(null), 1500);
 
     triggerUniversalNotification({
       kind,
       title: kind === 'task' ? '📋 تجربة تنبيه مهمة جديدة' : kind === 'mention' ? '🔔 تجربة تنبيه منشن' : '💬 تجربة تنبيه شات',
-      body: 'هذا إشعار تجريبي للتأكد من وصول الصوت والكتابة على جهازك.'
+      body: 'هذا إشعار تجريبي للتأكد من وصول الصوت العالي والكتابة على جهازك.'
     });
   };
 
@@ -60,7 +76,7 @@ export const NotificationPermissionBanner: React.FC = () => {
     setSoundEnabled(next);
     setSoundNotificationEnabled(next);
     if (next) {
-      playAudioNotification('chat');
+      playChatIncomingSound('incoming_loud', { force: true });
     }
   };
 

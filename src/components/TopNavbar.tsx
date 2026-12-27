@@ -57,6 +57,8 @@ import {
   isSoundNotificationEnabled,
   setSoundNotificationEnabled,
   playAudioNotification,
+  playChatIncomingSound,
+  SOUND_SETTING_CHANGED_EVENT,
   requestNotificationPermission,
   getNotificationPermissionStatus,
   triggerUniversalNotification,
@@ -197,7 +199,19 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
       if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) setShowSettingsMenu(false);
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const handleSoundChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setIsSoundOn(detail.enabled);
+      } else {
+        setIsSoundOn(isSoundNotificationEnabled());
+      }
+    };
+    window.addEventListener(SOUND_SETTING_CHANGED_EVENT, handleSoundChange);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener(SOUND_SETTING_CHANGED_EVENT, handleSoundChange);
+    };
   }, []);
 
   // Title translation
@@ -827,18 +841,21 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
 
         {/* Quick Audio Mute/Unmute */}
         <button
+          type="button"
+          data-testid="navbar-sound-toggle"
+          aria-label={isSoundOn ? 'كتم صوت الرسائل والتنبيهات' : 'تشغيل صوت الرسائل العالي'}
           onClick={() => {
             const next = !isSoundOn;
             setIsSoundOn(next);
             setSoundNotificationEnabled(next);
-            if (next) playAudioNotification('chat');
+            if (next) playChatIncomingSound('incoming_loud', { force: true });
           }}
           className={`hidden sm:block p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
             isSoundOn
-              ? 'text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50'
-              : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
+              ? 'text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50'
+              : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50 animate-pulse'
           }`}
-          title={isSoundOn ? 'صوت التنبيهات مفعّل 🔊 (انقر للكتم)' : 'صوت التنبيهات مكتوم 🔇 (انقر للتشغيل)'}
+          title={isSoundOn ? 'صوت التنبيهات والرسائل العالي مفعّل (انقر للكتم)' : 'صوت التنبيهات مكتوم (انقر للتشغيل)'}
         >
           {isSoundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
         </button>
@@ -922,9 +939,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenLoginModal, onLogout
                     </button>
                     <button
                       type="button"
-                      onClick={(e) => { e.stopPropagation(); playAudioNotification('chat'); }}
+                      onClick={(e) => { e.stopPropagation(); playChatIncomingSound('incoming_loud', { force: true }); }}
                       className="px-1.5 py-0.5 bg-white hover:bg-emerald-100 text-emerald-900 border border-slate-200 rounded font-bold cursor-pointer transition-colors"
-                      title="تجربة رنة الشات"
+                      title="تجربة رنة الشات العالية (زي الواتساب)"
                     >
                       💬 شات
                     </button>

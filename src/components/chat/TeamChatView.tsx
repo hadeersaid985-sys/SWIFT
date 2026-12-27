@@ -26,7 +26,8 @@ import {
   Upload,
   Bookmark,
   Edit3,
-  CalendarClock
+  CalendarClock,
+  Volume2
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useCRM } from '../../context/CRMContext';
@@ -64,6 +65,7 @@ import {
   AUTO_DIGEST_SENT_LOG_KEY
 } from './DailyDigestControlsModal';
 import { buildDailyChatDigestMessage, getTodayIsoDate } from '../../utils/swiftSmartFeatures';
+import { playChatIncomingSound, unlockAudioAutoplay } from '../../utils/notificationSystem';
 
 const QUICK_EMOJIS = ['👍', '❤️', '🔥', '👏', '🎉', '🚀', '🙌', '💡', '✅', '😂', '💯', '🌸'];
 
@@ -727,14 +729,33 @@ export const TeamChatView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setSoundEnabled(!soundEnabled)}
+            onClick={() => {
+              unlockAudioAutoplay();
+              playChatIncomingSound('incoming_loud', { force: true });
+            }}
+            aria-label="تجربة صوت الرسالة العالي"
+            className="hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-[11px] font-bold transition-colors cursor-pointer"
+            title="تجربة رنة الرسائل العالية (زي الواتساب)"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">تجربة الصوت</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioAutoplay();
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              if (next) playChatIncomingSound('incoming_loud', { force: true });
+            }}
             aria-label={soundEnabled ? 'كتم صوت الإشعارات' : 'تفعيل صوت الإشعارات'}
             className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
               soundEnabled
                 ? 'bg-white/15 border-white/25 text-white'
-                : 'bg-black/20 border-white/10 text-emerald-200/70'
+                : 'bg-rose-600/80 border-rose-300/60 text-white animate-pulse'
             }`}
-            title={soundEnabled ? 'كتم صوت الإشعارات' : 'تفعيل صوت الإشعارات'}
+            title={soundEnabled ? 'كتم صوت الإشعارات' : 'تفعيل صوت الإشعارات العالي'}
           >
             {soundEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
           </button>

@@ -14,6 +14,7 @@ import { TeamView } from './components/team/TeamView';
 import { MailView } from './components/mail/MailView';
 import { TeamChatView } from './components/chat/TeamChatView';
 import { FloatingChatButton } from './components/chat/FloatingChatButton';
+import { TopChatAlertBanner } from './components/chat/TopChatAlertBanner';
 import { DealsView } from './components/deals/DealsView';
 import { LeadsView } from './components/leads/LeadsView';
 import { MeetingsView } from './components/meetings/MeetingsView';
@@ -171,15 +172,16 @@ const AppContent: React.FC = () => {
     return visible.filter(n => !n.isRead).length;
   }, [isAuthenticated, currentUser, notifications, isManager]);
 
-  // WhatsApp-style browser tab title counter & PWA app icon badge
+  // WhatsApp-style blinking browser tab title counter & PWA app icon badge
   useEffect(() => {
     const baseTitle = brandConfig?.brandName
       ? `${brandConfig.brandName} | نظام المهام وإدارة الفريق`
       : 'سويفت مايند - swiftmynd | نظام المهام وإدارة الفريق';
     const totalUnread = isAuthenticated ? unreadChatCount + unreadNotifsForBadge : 0;
+    const unreadTitle = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${baseTitle}` : baseTitle;
 
     if (typeof document !== 'undefined') {
-      document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${baseTitle}` : baseTitle;
+      document.title = unreadTitle;
     }
 
     if (typeof navigator !== 'undefined') {
@@ -195,6 +197,23 @@ const AppContent: React.FC = () => {
         }
       } catch {}
     }
+
+    if (!isAuthenticated || unreadChatCount <= 0 || typeof document === 'undefined') {
+      return;
+    }
+
+    // Alternate tab title just like WhatsApp Web so the team notices unread messages even in background tabs
+    let flip = false;
+    const alertTitle = `(${unreadChatCount > 99 ? '99+' : unreadChatCount}) رسالة جديدة!`;
+    const timer = window.setInterval(() => {
+      flip = !flip;
+      document.title = flip ? alertTitle : unreadTitle;
+    }, 1400);
+
+    return () => {
+      window.clearInterval(timer);
+      document.title = unreadTitle;
+    };
   }, [isAuthenticated, unreadChatCount, unreadNotifsForBadge, brandConfig?.brandName]);
 
   const installmentAlerts = useMemo(
@@ -499,7 +518,7 @@ const AppContent: React.FC = () => {
         <div
           data-mobile-header-wrapper
           data-hidden={isMobileViewport && isMobileHeaderHidden ? 'true' : 'false'}
-          className={`shrink-0 z-40 transition-all duration-300 ease-out will-change-transform md:transition-none md:max-h-none md:opacity-100 md:translate-y-0 md:pointer-events-auto md:overflow-visible ${
+          className={`shrink-0 z-50 relative transition-all duration-300 ease-out will-change-transform md:transition-none md:max-h-none md:opacity-100 md:translate-y-0 md:pointer-events-auto md:overflow-visible ${
             isMobileViewport && isMobileHeaderHidden
               ? 'max-h-0 opacity-0 -translate-y-full pointer-events-none overflow-hidden'
               : 'max-h-16 opacity-100 translate-y-0 overflow-visible'
@@ -514,6 +533,9 @@ const AppContent: React.FC = () => {
             }}
           />
         </div>
+
+        {/* Always-visible Top Unread Chat Alert Banner (Desktop & Mobile) so team never misses incoming messages */}
+        <TopChatAlertBanner />
 
         {/* Content Body */}
         <main
