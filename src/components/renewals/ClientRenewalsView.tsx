@@ -180,6 +180,27 @@ export const ClientRenewalsView: React.FC = () => {
       localStorage.setItem('swiftmynd_crm_dossiers_cols', String(cols));
     } catch {}
   };
+  const jumpToFilteredClients = (
+    filter: 'all' | 'due_soon' | 'active' | 'overdue' | 'renewed',
+    preferredSubTab?: 'client_dossiers' | 'renewals_list'
+  ) => {
+    setStatusFilter(filter);
+    setCategoryFilter('all');
+    setEmployeeFilter('all');
+    setSearchQuery('');
+    const nextTab = preferredSubTab
+      ? preferredSubTab
+      : activeRenewalSubTab === 'renewals_list'
+      ? 'renewals_list'
+      : 'client_dossiers';
+    setActiveRenewalSubTab(nextTab);
+    setTimeout(() => {
+      document.getElementById('renewals-results-anchor')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      });
+    }, 60);
+  };
   const [editingFilePermsId, setEditingFilePermsId] = useState<string | null>(null); // إدارة صلاحيات كل ملف
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedOfferId, setCopiedOfferId] = useState<string | null>(null);
@@ -997,7 +1018,8 @@ export const ClientRenewalsView: React.FC = () => {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setStatusFilter('due_soon')}
+              type="button"
+              onClick={() => jumpToFilteredClients('due_soon')}
               className="px-3.5 py-1.5 bg-white text-rose-700 hover:bg-rose-50 font-black rounded-xl shadow-xs transition-all cursor-pointer text-xs flex items-center gap-1.5"
             >
               <span>عرض العملاء الـ ({totalDueSoon.length}) المجددين قريباً</span>
@@ -1099,40 +1121,119 @@ export const ClientRenewalsView: React.FC = () => {
         </div>
       </div>
 
-      {/* KPI Overview Ribbon */}
+      {/* KPI Overview Ribbon — Clickable quick filters */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-2xs">
-          <div className="text-slate-400 font-bold text-[11px]">إجمالي اشتراكات العملاء الحالية</div>
-          <div className="text-2xl font-black text-slate-900 mt-1">{currentActiveClients.length} عميل</div>
-          <div className="text-[10px] text-slate-500 mt-0.5">العقود النشطة والحالية (دون الموقوفة)</div>
-        </div>
+        {(() => {
+          const isListView = activeRenewalSubTab === 'client_dossiers' || activeRenewalSubTab === 'renewals_list';
+          const isAllActive = isListView && statusFilter === 'all' && activeRenewalSubTab === 'client_dossiers';
+          const isDueSoonActive = isListView && statusFilter === 'due_soon';
+          const isRevenueActive = activeRenewalSubTab === 'renewals_list' && statusFilter === 'all';
+          const isOverdueActive = isListView && statusFilter === 'overdue';
+          const overdueCount = currentActiveClients.filter(
+            r => getDaysRemaining(r.renewalDate) < 0 && r.status !== 'renewed'
+          ).length;
 
-        <div className="bg-white p-3.5 rounded-xl border border-amber-200 shadow-2xs bg-amber-50/30">
-          <div className="text-amber-800 font-bold text-[11px] flex items-center gap-1">
-            <Bell className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
-            <span>تجديد خلال 4 أيام (تنبيه!)</span>
-          </div>
-          <div className="text-2xl font-black text-amber-600 mt-1">{totalDueSoon.length} اشتراك</div>
-          <div className="text-[10px] text-amber-700 mt-0.5 font-bold">يستحق التواصل العاجل</div>
-        </div>
+          return (
+            <>
+              <button
+                type="button"
+                data-testid="kpi-card-all"
+                aria-pressed={isAllActive}
+                onClick={() => jumpToFilteredClients('all', 'client_dossiers')}
+                className={`bg-white p-3.5 rounded-xl border text-right transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 group ${
+                  isAllActive
+                    ? 'border-slate-900 ring-2 ring-slate-900/15 shadow-sm'
+                    : 'border-slate-200/90 shadow-2xs hover:border-slate-400'
+                }`}
+                title="اضغط لعرض كافة اشتراكات العملاء الحالية"
+              >
+                <div className="flex items-center justify-between gap-1 text-slate-400 font-bold text-[11px]">
+                  <span className="truncate">إجمالي اشتراكات العملاء الحالية</span>
+                </div>
+                <div className="text-2xl font-black text-slate-900 mt-1">{currentActiveClients.length} عميل</div>
+                <div className="text-[10px] text-slate-500 mt-0.5 flex items-center justify-between gap-1">
+                  <span className="truncate">العقود النشطة والحالية (دون الموقوفة)</span>
+                  <span className={`shrink-0 font-black ${isAllActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-700'}`}>
+                    {isAllActive ? 'مُفعّل ✓' : 'عرض ←'}
+                  </span>
+                </div>
+              </button>
 
-        {isManager && (
-          <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-2xs">
-            <div className="text-slate-400 font-bold text-[11px]">إجمالي إيراد التجديدات المتوقع</div>
-            <div className="text-2xl font-black text-emerald-600 mt-1">
-              {totalRevenueExpected.toLocaleString()} ج.م
-            </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">عبر العقود السنوية والشهرية (خاص بالأدمن)</div>
-          </div>
-        )}
+              <button
+                type="button"
+                data-testid="kpi-card-due-soon"
+                aria-pressed={isDueSoonActive}
+                onClick={() => jumpToFilteredClients('due_soon')}
+                className={`bg-amber-50/40 p-3.5 rounded-xl border text-right transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 group ${
+                  isDueSoonActive
+                    ? 'border-amber-500 ring-2 ring-amber-400/50 bg-amber-50 shadow-sm'
+                    : 'border-amber-200 shadow-2xs hover:border-amber-400'
+                }`}
+                title="اضغط لعرض الاشتراكات التي ستتجدد خلال 4 أيام"
+              >
+                <div className="text-amber-800 font-bold text-[11px] flex items-center gap-1">
+                  <Bell className="w-3.5 h-3.5 text-amber-600 animate-pulse shrink-0" />
+                  <span className="truncate">تجديد خلال 4 أيام (تنبيه!)</span>
+                </div>
+                <div className="text-2xl font-black text-amber-600 mt-1">{totalDueSoon.length} اشتراك</div>
+                <div className="text-[10px] text-amber-700 mt-0.5 font-bold flex items-center justify-between gap-1">
+                  <span className="truncate">يستحق التواصل العاجل</span>
+                  <span className="shrink-0 font-black text-amber-800">
+                    {isDueSoonActive ? 'مُفعّل ✓' : 'عرض ←'}
+                  </span>
+                </div>
+              </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-2xs">
-          <div className="text-slate-400 font-bold text-[11px]">اشتراكات متأخرة عن السداد</div>
-          <div className="text-2xl font-black text-rose-600 mt-1">
-            {currentActiveClients.filter(r => getDaysRemaining(r.renewalDate) < 0 && r.status !== 'renewed').length}
-          </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">بانتظار تحصيل المستحقات</div>
-        </div>
+              {isManager && (
+                <button
+                  type="button"
+                  data-testid="kpi-card-revenue"
+                  aria-pressed={isRevenueActive}
+                  onClick={() => jumpToFilteredClients('all', 'renewals_list')}
+                  className={`bg-white p-3.5 rounded-xl border text-right transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 group ${
+                    isRevenueActive
+                      ? 'border-emerald-500 ring-2 ring-emerald-400/40 shadow-sm'
+                      : 'border-slate-200/90 shadow-2xs hover:border-emerald-400'
+                  }`}
+                  title="اضغط لفتح قائمة مواعيد التجديد والمبالغ التفصيلية"
+                >
+                  <div className="text-slate-400 font-bold text-[11px] truncate">إجمالي إيراد التجديدات المتوقع</div>
+                  <div className="text-2xl font-black text-emerald-600 mt-1">
+                    {totalRevenueExpected.toLocaleString()} ج.م
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5 flex items-center justify-between gap-1">
+                    <span className="truncate">عبر العقود السنوية والشهرية (خاص بالأدمن)</span>
+                    <span className={`shrink-0 font-black ${isRevenueActive ? 'text-emerald-700' : 'text-emerald-600/80 group-hover:text-emerald-700'}`}>
+                      {isRevenueActive ? 'مُفعّل ✓' : 'التفاصيل ←'}
+                    </span>
+                  </div>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="kpi-card-overdue"
+                aria-pressed={isOverdueActive}
+                onClick={() => jumpToFilteredClients('overdue')}
+                className={`bg-white p-3.5 rounded-xl border text-right transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 group ${
+                  isOverdueActive
+                    ? 'border-rose-500 ring-2 ring-rose-400/45 bg-rose-50/40 shadow-sm'
+                    : 'border-slate-200/90 shadow-2xs hover:border-rose-400'
+                }`}
+                title="اضغط لعرض الاشتراكات المتأخرة عن السداد"
+              >
+                <div className="text-slate-400 font-bold text-[11px] truncate">اشتراكات متأخرة عن السداد</div>
+                <div className="text-2xl font-black text-rose-600 mt-1">{overdueCount}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5 flex items-center justify-between gap-1">
+                  <span className="truncate">بانتظار تحصيل المستحقات</span>
+                  <span className={`shrink-0 font-black ${isOverdueActive ? 'text-rose-700' : 'text-rose-600/85 group-hover:text-rose-700'}`}>
+                    {isOverdueActive ? 'مُفعّل ✓' : 'عرض ←'}
+                  </span>
+                </div>
+              </button>
+            </>
+          );
+        })()}
       </div>
 
       {/* 6 CORE MODES SWITCHER BAR (تاسكات الحسابات ومتابعة الإنجاز + ملفات العملاء والشيتات للتيم + مواعيد التجديد وتنبيهات 4 أيام + تاريخ كل اكونت + عروض الكوتشن + طلبات سويفت) */}
@@ -1279,7 +1380,7 @@ export const ClientRenewalsView: React.FC = () => {
 
       {/* ================= MODE: CLIENT DOSSIERS & SHEETS (ملف كل عميل بتفاصيله ولينك الشيت لسهولة الوصول للتيم) ================= */}
       {activeRenewalSubTab === 'client_dossiers' && (
-        <div className="space-y-4 animate-in fade-in">
+        <div id="renewals-results-anchor" className="space-y-4 animate-in fade-in scroll-mt-24">
           {/* Top Banner & Search */}
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -2214,7 +2315,7 @@ export const ClientRenewalsView: React.FC = () => {
 
       {/* MODE 1: RENEWALS LIST (مواعيد التجديد وتنبيهات الـ 4 أيام) */}
       {activeRenewalSubTab === 'renewals_list' && (
-        <div className="space-y-4">
+        <div id="renewals-results-anchor" className="space-y-4 scroll-mt-24">
           {/* Tabs Filter Bar & Search */}
           <div className="bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
