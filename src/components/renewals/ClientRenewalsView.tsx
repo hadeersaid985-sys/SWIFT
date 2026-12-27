@@ -1469,7 +1469,7 @@ export const ClientRenewalsView: React.FC = () => {
           </div>
 
           {/* Dossiers Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
             {filteredRenewals.length === 0 ? (
               <div className="col-span-full bg-white p-12 text-center rounded-2xl border border-slate-200 space-y-3">
                 <Folder className="w-12 h-12 text-slate-300 mx-auto" />
@@ -1494,7 +1494,7 @@ export const ClientRenewalsView: React.FC = () => {
                 return (
                   <div
                     key={client.id}
-                    className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-md transition-all p-4 space-y-3.5 flex flex-col justify-between group relative hover:border-emerald-300"
+                    className="min-w-0 overflow-hidden bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-md transition-all p-4 flex flex-col gap-3.5 group relative hover:border-emerald-300"
                   >
                     <div>
                       {/* Top Row: Client Name, Company, Status */}
@@ -1997,6 +1997,7 @@ export const ClientRenewalsView: React.FC = () => {
                       })()}
                     </div>
 
+                    <div className="mt-auto space-y-2 min-w-0">
                     {isStrictAdmin && (() => {
                       const matchedContract = clientFinancialContracts.find(
                         c =>
@@ -2013,7 +2014,7 @@ export const ClientRenewalsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setFinancialFileRenewal(client)}
-                          className="mt-2 w-full p-2 bg-indigo-50/75 hover:bg-indigo-100/80 border border-indigo-200/80 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2 text-[11px] text-right"
+                          className="w-full p-2 bg-indigo-50/75 hover:bg-indigo-100/80 border border-indigo-200/80 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2 text-[11px] text-right"
                           title="فتح الملف المالي للعميل (مدفوع بالتاريخ والمتبقي والربحية) — للأدمن فقط"
                         >
                           <span className="flex items-center gap-1.5 font-bold text-indigo-950">
@@ -2037,103 +2038,114 @@ export const ClientRenewalsView: React.FC = () => {
                     })()}
 
                     {/* Quick Timeline & Public Client Portal Bar */}
-                    <div className="pt-2 flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
                         data-testid={`client-timeline-btn-${client.id}`}
                         onClick={() => setTimelineClient(client)}
-                        className="flex-1 py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1"
+                        className="flex-1 min-w-0 py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap truncate"
                         title="عرض السجل الزمني الكامل للعميل (السيلز + المكالمات + الاجتماعات + التاسكات)"
                       >
-                        <History className="w-3.5 h-3.5 text-indigo-600" />
-                        <span>السجل الزمني</span>
+                        <History className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span className="truncate">السجل الزمني</span>
                       </button>
 
                       <button
                         type="button"
                         data-testid={`client-portal-btn-${client.id}`}
                         onClick={() => handleOpenClientPortalShare(client)}
-                        className="flex-1 py-1.5 px-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1"
+                        className="flex-1 min-w-0 py-1.5 px-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-xl text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap truncate"
                         title="رابط خاص للعميل (عرض فقط بدون تسجيل دخول) لمتابعة حالة الشغل ونسبة الإنجاز"
                       >
-                        <Share2 className="w-3.5 h-3.5 text-sky-600" />
-                        <span>بوابة العميل 🔗</span>
+                        <Share2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span className="truncate">بوابة العميل</span>
                       </button>
                     </div>
 
-                    {/* Footer Actions */}
-                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDossier(client)}
-                        className="flex-1 py-1.5 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
-                      >
-                        <Folder className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>الملف والفولدر 📁</span>
-                      </button>
-
-                      {isStrictAdmin && (
+                    {/* Footer Actions — Clean 2-row layout guaranteed to fit inside card */}
+                    <div className="pt-2.5 border-t border-slate-100 space-y-1.5 min-w-0">
+                      {/* Row 1: Primary Dossier + quick Edit & Delete icon buttons */}
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <button
                           type="button"
-                          onClick={() => setFinancialFileRenewal(client)}
-                          className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs shrink-0"
-                          title="الملف المالي للعميل (مدفوع بالتاريخ والمتبقي والربحية) — للأدمن فقط"
+                          onClick={() => handleOpenDossier(client)}
+                          className="flex-1 min-w-0 py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap"
                         >
-                          <Wallet className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>الملف المالي</span>
-                          <Lock className="w-3 h-3 text-indigo-500" />
+                          <Folder className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">الملف والفولدر</span>
                         </button>
-                      )}
 
-                      {isManager && (
-                        <button
-                          type="button"
-                          onClick={() => setInvoiceModalClient(client)}
-                          className="py-1.5 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs shrink-0"
-                          title="إنشاء وطباعة فاتورة وسند اشتراك PDF رسمي"
-                        >
-                          <FileText className="w-3.5 h-3.5 text-amber-600" />
-                          <span>فاتورة PDF</span>
-                        </button>
-                      )}
+                        {isManager && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(client)}
+                            aria-label={`تعديل بيانات ${client.clientName}`}
+                            className="p-2 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-blue-600 rounded-xl border border-slate-200 cursor-pointer transition-colors shadow-2xs shrink-0"
+                            title="تعديل بيانات العميل والشيت"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
-                      {isManager && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenSuspendModal(client)}
-                          className="py-1.5 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs shrink-0"
-                          title="إيقاف العقد مؤقتاً وتوثيق سبب التوقف"
-                        >
-                          <PauseCircle className="w-3.5 h-3.5 text-rose-600" />
-                          <span>إيقاف العقد ⏸️</span>
-                        </button>
-                      )}
+                        {isManager && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteConfirmModal({
+                              id: client.id,
+                              isBulk: false,
+                              title: `حذف ملف واشتراك العميل (${client.clientName}) بالكامل؟`
+                            })}
+                            aria-label={`حذف العميل ${client.clientName}`}
+                            className="p-2 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 rounded-xl border border-rose-200 cursor-pointer transition-colors shadow-2xs shrink-0"
+                            title="حذف العميل نهائياً"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
 
-                      {isManager && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(client)}
-                          className="p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-blue-600 rounded-xl border border-slate-200 cursor-pointer transition-colors shadow-2xs shrink-0"
-                          title="تعديل بيانات العميل والشيت"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      {/* Row 2: Secondary management actions wrapped evenly inside the card */}
+                      {(isStrictAdmin || isManager) && (
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {isStrictAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setFinancialFileRenewal(client)}
+                              className="flex-1 min-w-fit py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs whitespace-nowrap"
+                              title="الملف المالي للعميل (مدفوع بالتاريخ والمتبقي والربحية) — للأدمن فقط"
+                            >
+                              <Wallet className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                              <span>الملف المالي</span>
+                              <Lock className="w-2.5 h-2.5 text-indigo-500 shrink-0" />
+                            </button>
+                          )}
 
-                      {isManager && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteConfirmModal({
-                            id: client.id,
-                            isBulk: false,
-                            title: `حذف ملف واشتراك العميل (${client.clientName}) بالكامل؟`
-                          })}
-                          className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 rounded-xl border border-rose-200 cursor-pointer transition-colors shadow-2xs shrink-0"
-                          title="حذف العميل نهائياً"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => setInvoiceModalClient(client)}
+                              className="flex-1 min-w-fit py-1.5 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs whitespace-nowrap"
+                              title="إنشاء وطباعة فاتورة وسند اشتراك PDF رسمي"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>فاتورة PDF</span>
+                            </button>
+                          )}
+
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSuspendModal(client)}
+                              className="flex-1 min-w-fit py-1.5 px-2 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs whitespace-nowrap"
+                              title="إيقاف العقد مؤقتاً وتوثيق سبب التوقف"
+                            >
+                              <PauseCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                              <span>إيقاف العقد</span>
+                            </button>
+                          )}
+                        </div>
                       )}
+                    </div>
                     </div>
                   </div>
                 );
