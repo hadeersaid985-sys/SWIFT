@@ -56,7 +56,9 @@ import {
   PhoneOutgoing,
   CalendarCheck,
   Globe,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Columns2,
+  Columns3
 } from 'lucide-react';
 import { useCRM } from '../../context/CRMContext';
 import {
@@ -165,6 +167,19 @@ export const ClientRenewalsView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'due_soon' | 'active' | 'overdue' | 'renewed'>('all');
   const [categoryFilter, setCategoryFilter] = useState<ClientCategoryFilterValue>('all');
   const [employeeFilter, setEmployeeFilter] = useState<string>('all'); // تصفية العملاء حسب كل موظف
+  const [dossiersGridCols, setDossiersGridColsState] = useState<2 | 3>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? localStorage.getItem('swiftmynd_crm_dossiers_cols') : null;
+      if (saved === '2' || saved === '3') return Number(saved) as 2 | 3;
+    } catch {}
+    return 3;
+  });
+  const setDossiersGridCols = (cols: 2 | 3) => {
+    setDossiersGridColsState(cols);
+    try {
+      localStorage.setItem('swiftmynd_crm_dossiers_cols', String(cols));
+    } catch {}
+  };
   const [editingFilePermsId, setEditingFilePermsId] = useState<string | null>(null); // إدارة صلاحيات كل ملف
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedOfferId, setCopiedOfferId] = useState<string | null>(null);
@@ -1348,14 +1363,51 @@ export const ClientRenewalsView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div
+                  className="hidden xl:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0"
+                  role="group"
+                  aria-label="اختيار عدد الأعمدة"
+                >
+                  <button
+                    type="button"
+                    data-testid="dossiers-cols-3-btn"
+                    onClick={() => setDossiersGridCols(3)}
+                    aria-pressed={dossiersGridCols === 3}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                      dossiersGridCols === 3
+                        ? 'bg-white text-emerald-700 shadow-2xs ring-1 ring-emerald-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    title="عرض البطاقات في 3 أعمدة على الشاشات الكبيرة"
+                  >
+                    <Columns3 className="w-3.5 h-3.5 shrink-0" />
+                    <span>3 أعمدة</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="dossiers-cols-2-btn"
+                    onClick={() => setDossiersGridCols(2)}
+                    aria-pressed={dossiersGridCols === 2}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                      dossiersGridCols === 2
+                        ? 'bg-white text-emerald-700 shadow-2xs ring-1 ring-emerald-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    title="عرض البطاقات في عمودين بمساحة أوسع"
+                  >
+                    <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>عمودين</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => exportClientsToExcel(activeClientsPool, isManager)}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs hover:scale-102 shrink-0"
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs hover:scale-102 shrink-0 whitespace-nowrap"
                   title="تصدير كشف العملاء وشيتات المتابعة بصيغة ملف إكسيل (.xlsx)"
                 >
-                  <FileSpreadsheet className="w-4 h-4 text-white" />
+                  <FileSpreadsheet className="w-4 h-4 text-white shrink-0" />
                   <span>تصدير إكسيل (Excel) 📗</span>
                 </button>
 
@@ -1468,8 +1520,13 @@ export const ClientRenewalsView: React.FC = () => {
             )}
           </div>
 
-          {/* Dossiers Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
+          {/* Dossiers Grid — Responsive 1 col (mobile), 2 cols (tablet), and user-selected 2 or 3 cols (desktop) */}
+          <div
+            data-testid="dossiers-grid"
+            className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${
+              dossiersGridCols === 3 ? 'xl:grid-cols-3' : ''
+            }`}
+          >
             {filteredRenewals.length === 0 ? (
               <div className="col-span-full bg-white p-12 text-center rounded-2xl border border-slate-200 space-y-3">
                 <Folder className="w-12 h-12 text-slate-300 mx-auto" />
@@ -1622,33 +1679,33 @@ export const ClientRenewalsView: React.FC = () => {
 
                         return (
                           <div className="mt-3 bg-gradient-to-br from-emerald-50/90 to-teal-50/70 border-2 border-emerald-300/80 rounded-xl p-3 space-y-2">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-extrabold text-emerald-950 flex items-center gap-1.5">
-                                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                                <span>شيت المتابعة (Google Sheet):</span>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                              <span className="font-extrabold text-emerald-950 flex items-center gap-1.5 min-w-0">
+                                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <span className="truncate">شيت المتابعة (Google Sheet):</span>
                                 {sheetsList.length > 1 && (
-                                  <span className="text-[10px] bg-emerald-200 text-emerald-950 font-black px-1.5 py-0.2 rounded-full">
+                                  <span className="text-[10px] bg-emerald-200 text-emerald-950 font-black px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap">
                                     {sheetsList.length} شيتات
                                   </span>
                                 )}
                               </span>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
                                   onClick={e => handleOpenEditSheet(e, client, 'sheets')}
-                                  className="text-[10px] font-bold text-emerald-800 hover:text-emerald-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-emerald-200"
+                                  className="text-[10px] font-bold text-emerald-800 hover:text-emerald-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-emerald-200 whitespace-nowrap shrink-0"
                                   title="إدارة أو إضافة شيتات أخرى لهذا العميل"
                                 >
-                                  <Plus className="w-3 h-3" />
+                                  <Plus className="w-3 h-3 shrink-0" />
                                   <span>{sheetsList.length > 0 ? 'تعديل / + شيت' : '+ شيت'}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={e => handleOpenEditSheet(e, client, 'upload_file')}
-                                  className="text-[10px] font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-amber-200"
+                                  className="text-[10px] font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-amber-200 whitespace-nowrap shrink-0"
                                   title="رفع فايل أو مستند مباشر للعميل"
                                 >
-                                  <Upload className="w-3 h-3" />
+                                  <Upload className="w-3 h-3 shrink-0" />
                                   <span>+ رفع فايل 📎</span>
                                 </button>
                               </div>
@@ -1671,11 +1728,11 @@ export const ClientRenewalsView: React.FC = () => {
                                             target="_blank"
                                             rel="noreferrer"
                                             onClick={e => e.stopPropagation()}
-                                            className="flex-1 py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 hover:scale-101"
+                                            className="flex-1 min-w-0 py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
                                             title="فتح شيت جوجل الخاص بالعميل في نافذة جديدة"
                                           >
-                                            <FileSpreadsheet className="w-3.5 h-3.5" />
-                                            <span>فتح الشيت الآن (Google Sheets) ↗</span>
+                                            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                                            <span className="truncate">فتح الشيت الآن (Google Sheets) ↗</span>
                                           </a>
                                         ) : (
                                           <span className="flex-1 text-[11px] text-slate-400 italic py-1">لا يوجد رابط مسجل</span>
@@ -1716,24 +1773,24 @@ export const ClientRenewalsView: React.FC = () => {
 
                       {/* 🌐 CLIENT WEBSITE & LOGO BOX (طلب المستخدم: إضافة لينك موقع العميل واللوجو زي الشيتات) */}
                       <div className="mt-2.5 bg-gradient-to-br from-sky-50/90 to-blue-50/70 border-2 border-sky-300/80 rounded-xl p-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-extrabold text-sky-950 flex items-center gap-1.5">
-                            <Globe className="w-4 h-4 text-sky-600" />
-                            <span>موقع العميل (الويب سايت):</span>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                          <span className="font-extrabold text-sky-950 flex items-center gap-1.5 min-w-0">
+                            <Globe className="w-4 h-4 text-sky-600 shrink-0" />
+                            <span className="truncate">موقع العميل (الويب سايت):</span>
                             {client.websiteUrl && (
-                              <span className="text-[10px] bg-sky-200 text-sky-950 font-black px-1.5 py-0.2 rounded-full">
+                              <span className="text-[10px] bg-sky-200 text-sky-950 font-black px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap">
                                 نشط 🌐
                               </span>
                             )}
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               onClick={e => handleOpenEditSheet(e, client, 'website_logo')}
-                              className="text-[10px] font-bold text-sky-800 hover:text-sky-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-sky-200"
+                              className="text-[10px] font-bold text-sky-800 hover:text-sky-950 underline cursor-pointer flex items-center gap-0.5 bg-white/70 px-1.5 py-0.5 rounded-md border border-sky-200 whitespace-nowrap shrink-0"
                               title="تعديل رابط موقع العميل أو الشعار"
                             >
-                              <Plus className="w-3 h-3" />
+                              <Plus className="w-3 h-3 shrink-0" />
                               <span>{client.websiteUrl || client.logoUrl ? 'تعديل / + لوجو وموقع' : '+ لوجو وموقع'}</span>
                             </button>
                           </div>
@@ -1752,11 +1809,11 @@ export const ClientRenewalsView: React.FC = () => {
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={e => e.stopPropagation()}
-                                className="flex-1 py-1.5 px-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-black shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 hover:scale-101"
+                                className="flex-1 min-w-0 py-1.5 px-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-black shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
                                 title="فتح موقع العميل في نافذة جديدة"
                               >
-                                <Globe className="w-3.5 h-3.5" />
-                                <span>فتح الموقع (الويب سايت) ↗</span>
+                                <Globe className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">فتح الموقع (الويب سايت) ↗</span>
                               </a>
 
                               <button
